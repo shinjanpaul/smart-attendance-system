@@ -7,9 +7,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'django-insecure-smart-attendance-system-key-2026')
 
-DEBUG = True
+DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 't')
 
-ALLOWED_HOSTS = ['*']
+allowed_hosts_raw = os.getenv('ALLOWED_HOSTS')
+if allowed_hosts_raw:
+    ALLOWED_HOSTS = [h.strip() for h in allowed_hosts_raw.split(',') if h.strip()]
+else:
+    ALLOWED_HOSTS = ['*']
 
 # Application definition
 INSTALLED_APPS = [
@@ -23,6 +27,7 @@ INSTALLED_APPS = [
 
     # Third party apps
     'rest_framework',
+    'rest_framework.authtoken',
     'corsheaders',
     'channels',
 
@@ -44,7 +49,6 @@ MIDDLEWARE = [
 try:
     import whitenoise
     MIDDLEWARE.insert(2, 'whitenoise.middleware.WhiteNoiseMiddleware')
-    STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 except ImportError:
     pass
 
@@ -86,11 +90,16 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 USE_SQLITE = os.getenv('USE_SQLITE', 'True').lower() in ('true', '1', 't')
 
 if DATABASE_URL and not USE_SQLITE:
+    is_tx_pooler = (':6543/' in DATABASE_URL) or (
+        os.getenv('DB_TRANSACTION_POOLER', 'False').lower() in ('true', '1', 't')
+    )
     DATABASES = {
         'default': dj_database_url.config(
             default=DATABASE_URL,
             conn_max_age=600,
             conn_health_checks=True,
+            disable_server_side_cursors=is_tx_pooler,
+            ssl_require=os.getenv('DB_SSL_REQUIRE', 'True').lower() in ('true', '1', 't'),
         )
     }
 else:
@@ -119,17 +128,54 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Private Supabase Storage (used automatically in production or when USE_SUPABASE_STORAGE=True)
+SUPABASE_URL = os.getenv('SUPABASE_URL', '').rstrip('/')
+SUPABASE_SERVICE_ROLE_KEY = os.getenv('SUPABASE_SERVICE_ROLE_KEY', '')
+SUPABASE_STORAGE_BUCKET = os.getenv('SUPABASE_STORAGE_BUCKET', 'student-profiles')
+SUPABASE_SIGNED_URL_TTL = int(os.getenv('SUPABASE_SIGNED_URL_TTL', '3600'))
+USE_SUPABASE_STORAGE = os.getenv(
+    'USE_SUPABASE_STORAGE',
+    'False' if USE_SQLITE else 'True',
+).lower() in ('true', '1', 't')
+
+import sys
+_default_storage_backend = (
+    'core.supabase_storage.SupabasePrivateStorage'
+    if (USE_SUPABASE_STORAGE and SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY and 'test' not in sys.argv)
+    else 'django.core.files.storage.FileSystemStorage'
+)
+_static_storage_backend = (
+    'whitenoise.storage.CompressedManifestStaticFilesStorage'
+    if 'whitenoise.middleware.WhiteNoiseMiddleware' in MIDDLEWARE
+    else 'django.contrib.staticfiles.storage.StaticFilesStorage'
+)
+STORAGES = {
+    'default': {
+        'BACKEND': _default_storage_backend,
+    },
+    'staticfiles': {
+        'BACKEND': _static_storage_backend,
+    },
+}
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # REST Framework settings
 REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.AllowAny',
+        'rest_framework.permissions.IsAuthenticated',
     ],
     'DEFAULT_AUTHENTICATION_CLASSES': [
+        'rest_framework.authentication.TokenAuthentication',
         'rest_framework.authentication.SessionAuthentication',
-        'rest_framework.authentication.BasicAuthentication',
     ],
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '60/minute',
+        'login': '5/minute',
+    },
 }
 
 # CORS settings

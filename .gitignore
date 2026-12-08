@@ -40,3 +40,11 @@ Thumbs.db
 .mypy_cache/
 .ruff_cache/
 scripts/*_test_output.jpg
+
+# Temporary migration backups and diagnostic dumps
+*.backup*
+*_backup*/
+*.dump
+*.snapshot.json
+backend/supabase_rest_snapshot.json
+backend/inspection_findings.json

@@ -9,10 +9,17 @@ class StudentClassSerializer(serializers.ModelSerializer):
 
 class SubjectSerializer(serializers.ModelSerializer):
     student_class_name = serializers.ReadOnlyField(source='student_class.name')
+    teacher_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Subject
-        fields = ['id', 'name', 'code', 'student_class', 'student_class_name']
+        fields = ['id', 'name', 'code', 'student_class', 'student_class_name', 'teacher', 'teacher_name']
+
+    def get_teacher_name(self, obj):
+        if not obj.teacher:
+            return None
+        full = f"{obj.teacher.first_name} {obj.teacher.last_name}".strip()
+        return full or obj.teacher.username
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -27,15 +34,18 @@ class UserSerializer(serializers.ModelSerializer):
             'department', 'roll_number', 'student_class', 'student_class_name', 
             'has_registered_face', 'face_embedding', 'profile_picture', 'attendance_stats', 'password'
         ]
-        extra_kwargs = {'password': {'write_only': True, 'required': False}}
+        extra_kwargs = {
+            'password': {'write_only': True, 'required': False},
+            'face_embedding': {'write_only': True, 'required': False}
+        }
 
     def create(self, validated_data):
         password = validated_data.pop('password', None)
         user = super().create(validated_data)
         if password:
             user.set_password(password)
-        elif user.role in ('TEACHER', 'ADMIN'):
-            user.set_password('teacher123' if user.role == 'TEACHER' else 'admin123')
+        else:
+            user.set_unusable_password()
         user.save()
         return user
 
@@ -90,10 +100,6 @@ class UserSerializer(serializers.ModelSerializer):
             'by_subject': by_subject
         }
 
-    def create(self, validated_data):
-        user = CustomUser.objects.create_user(**validated_data)
-        return user
-
 
 class AttendanceLogSerializer(serializers.ModelSerializer):
     student_name = serializers.ReadOnlyField(source='student.username')
@@ -106,9 +112,10 @@ class AttendanceLogSerializer(serializers.ModelSerializer):
     class Meta:
         model = AttendanceLog
         fields = [
-            'id', 'student', 'student_name', 'student_full_name', 'student_roll', 
-            'student_class', 'class_name', 'subject', 'subject_name', 'subject_code', 
-            'date', 'timestamp', 'status', 'verification_method', 'confidence_score', 'snapshot'
+            'id', 'student', 'student_name', 'student_full_name', 'student_roll',
+            'student_class', 'class_name', 'subject', 'subject_name', 'subject_code',
+            'session_slot', 'date', 'timestamp', 'status', 'verification_method',
+            'confidence_score', 'snapshot'
         ]
 
     def get_student_full_name(self, obj):

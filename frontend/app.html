@@ -14,20 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet"/>
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
 
-  <!-- Supabase Cloud Client (100% Free Forever Tier) -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script>
-    window.SUPABASE_URL = 'https://ymcakklhzkuylowlhzms.supabase.co';
-    window.SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltY2Fra2xoemt1eWxvd2xoem1zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg2ODQ5MTksImV4cCI6MjEwNDI2MDkxOX0.B7E5E_mtAtOIWKNG0bRVrcg6Z2LOJnMpYtDYc70Xmt4';
-    try {
-      if (window.supabase) {
-        window.sbClient = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY);
-        console.log('⚡ Connected to Supabase Cloud live database!');
-      }
-    } catch (e) {
-      console.warn('Supabase init notice:', e);
-    }
-  </script>
+  <!-- All database and media operations route through authenticated Django REST APIs -->
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -237,6 +224,11 @@
         </div>
 
         <div class="flex flex-col gap-1.5">
+          <label class="text-xs font-semibold text-secondary">Faculty Username</label>
+          <input id="teacher-login-username" type="text" value="prof_sudipta" oninput="document.getElementById('login-input').value = this.value" placeholder="Enter faculty username" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30"/>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
           <div class="flex justify-between items-center">
             <label class="text-xs font-semibold text-secondary">Faculty Password</label>
             <span class="text-[10px] text-primary font-semibold">Assigned in Django Admin</span>
@@ -249,38 +241,28 @@
           </div>
           <div class="text-[10px] text-secondary flex items-center gap-1">
             <span class="material-symbols-outlined text-[14px] text-primary">security</span>
-            <span>Default initial password: <code class="font-bold text-primary">teacher123</code> (admin modifiable)</span>
+            <span>Enter your administrator-assigned faculty password.</span>
           </div>
         </div>
       </div>
 
-      <!-- STUDENT PORTAL SECTION (Passwordless: Pick Professor & Student Name) -->
+      <!-- STUDENT PORTAL SECTION (Biometric Face Verification Required) -->
       <div id="section-student-login" class="hidden flex flex-col gap-3">
         <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-semibold text-secondary">Portal Username</label>
-          <div class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold text-on-surface border border-outline-variant/30 flex items-center justify-between">
-            <span id="student-portal-username-display">ayush_nyas</span>
-            <span class="material-symbols-outlined text-primary text-[18px]">badge</span>
-          </div>
+          <label class="text-xs font-semibold text-secondary">Student Username</label>
+          <input id="student-login-username" type="text" placeholder="e.g. shinjan_paul" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30 text-on-surface" />
         </div>
 
         <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-semibold text-secondary uppercase tracking-wider">Select Faculty Account</span>
-            <span id="student-faculty-status" class="text-[10px] text-primary font-medium">4 Live Professors in DB</span>
-          </div>
-          <div id="student-faculty-picker" class="grid grid-cols-2 gap-2 text-xs">
-            <!-- Dynamically populated -->
-          </div>
-        </div>
-
-        <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-semibold text-secondary uppercase tracking-wider">Tap Your Name to View Attendance</span>
-            <span class="text-[10px] text-emerald-600 font-bold">1-Tap Instant Entry</span>
-          </div>
-          <div id="preset-students-grid" class="grid grid-cols-2 gap-2 text-xs">
-            <!-- Dynamically populated -->
+          <label class="text-xs font-semibold text-secondary">Live Face Verification (Selfie)</label>
+          <input id="student-login-selfie" type="file" accept="image/*" capture="user" class="hidden" onchange="handleStudentSelfieSelected(this.files)" />
+          <button type="button" onclick="document.getElementById('student-login-selfie').click()" class="w-full p-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-dashed border-primary/50 text-primary font-semibold text-xs flex items-center justify-center gap-2 transition-all">
+            <span class="material-symbols-outlined text-[18px]">face_retouching_natural</span>
+            <span id="student-selfie-label">Capture / Choose Verification Selfie</span>
+          </button>
+          <div class="text-[10px] text-secondary flex items-center gap-1">
+            <span class="material-symbols-outlined text-[14px] text-primary">verified_user</span>
+            <span>Matched against your enrolled 128-D cloud biometric vector.</span>
           </div>
         </div>
       </div>
@@ -309,14 +291,10 @@
             <span class="text-[10px] text-primary font-semibold">Protected Role</span>
           </div>
           <div class="relative">
-            <input id="admin-login-password" type="password" value="admin123" placeholder="Enter admin password" class="w-full p-3 pr-10 bg-surface-container-low rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30" />
+            <input id="admin-login-password" type="password" value="" placeholder="Enter admin password" class="w-full p-3 pr-10 bg-surface-container-low rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30" />
             <button type="button" onclick="toggleAdminPasswordVisibility()" class="absolute right-3 top-2.5 text-secondary hover:text-on-surface">
               <span id="admin-pwd-toggle-icon" class="material-symbols-outlined text-[18px]">visibility</span>
             </button>
-          </div>
-          <div class="text-[10px] text-secondary flex items-center gap-1">
-            <span class="material-symbols-outlined text-[14px] text-primary">key</span>
-            <span>Default master password: <code class="font-bold text-primary">admin123</code></span>
           </div>
         </div>
       </div>
@@ -677,14 +655,16 @@
     </div>
 
     <!-- Active Class Badge -->
-    <div class="p-3 rounded-2xl bg-surface-container-lowest shadow-sm border border-outline-variant/30 flex items-center justify-between text-xs font-semibold">
+    <div class="p-3 rounded-2xl bg-surface-container-lowest shadow-sm border border-outline-variant/30 flex items-center justify-between gap-2 text-xs font-semibold">
       <span class="flex items-center gap-1.5 text-on-surface">
         <span class="material-symbols-outlined text-primary text-[18px]">school</span>
         <span id="scan-cohort-badge">B.Tech IT • 4th Yr • IT801</span>
       </span>
-      <span class="text-primary flex items-center gap-0.5">
-        <span class="material-symbols-outlined text-[16px]">verified</span> Auto-Sync
-      </span>
+      <select id="scan-session-slot" class="px-2 py-1 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[11px] font-bold text-primary focus:outline-none">
+        <option value="SESSION_1">Slot 1 (Morning)</option>
+        <option value="SESSION_2">Slot 2 (Afternoon)</option>
+        <option value="SESSION_3">Slot 3 (Extra/Lab)</option>
+      </select>
     </div>
 
     <!-- Hidden Real File Input (Supports Multi-File Selection) -->
@@ -1097,7 +1077,7 @@
             <label class="font-semibold text-secondary">Faculty Password</label>
             <span id="teacher-pwd-hint" class="text-[10px] text-primary">Required for new accounts</span>
           </div>
-          <input id="teacher-form-password" type="password" placeholder="Default: teacher123" class="w-full mt-1 p-2.5 bg-surface-container-low rounded-xl border border-outline-variant/30 focus:outline-none focus:ring-2 focus:ring-primary/20 text-on-surface" />
+          <input id="teacher-form-password" type="password" placeholder="Enter strong faculty password" class="w-full mt-1 p-2.5 bg-surface-container-low rounded-xl border border-outline-variant/30 focus:outline-none focus:ring-2 focus:ring-primary/20 text-on-surface" />
           <p id="teacher-pwd-note" class="text-[10px] text-secondary mt-0.5">Faculty members require this password to login to VeriFace AI.</p>
         </div>
       </div>
@@ -1293,6 +1273,51 @@
     }
     const API_BASE = `${BACKEND_BASE}/api`;
     let activeTab = 'dashboard';
+    let studentSelfieFile = null;
+
+    function getAuthToken() {
+      return state?.authToken || localStorage.getItem('veriface_auth_token') || null;
+    }
+
+    function setAuthSession(token, user, role) {
+      if (state) state.authToken = token || null;
+      if (token) {
+        localStorage.setItem('veriface_auth_token', token);
+      } else {
+        localStorage.removeItem('veriface_auth_token');
+      }
+      if (user) {
+        try { localStorage.setItem('veriface_current_user', JSON.stringify(user)); } catch (_) {}
+      } else {
+        localStorage.removeItem('veriface_current_user');
+      }
+      if (role) {
+        localStorage.setItem('veriface_current_role', role);
+      } else {
+        localStorage.removeItem('veriface_current_role');
+      }
+    }
+
+    function clearAuthSession() {
+      setAuthSession(null, null, null);
+    }
+
+    function authFetch(url, options = {}) {
+      const headers = Object.assign({}, options.headers || {});
+      const token = getAuthToken();
+      if (token && !headers['Authorization']) {
+        headers['Authorization'] = `Token ${token}`;
+      }
+      return fetch(url, Object.assign({}, options, { headers }));
+    }
+
+    function handleStudentSelfieSelected(files) {
+      studentSelfieFile = (files && files.length) ? files[0] : null;
+      const lbl = document.getElementById('student-selfie-label');
+      if (lbl) {
+        lbl.textContent = studentSelfieFile ? `Selected: ${studentSelfieFile.name}` : 'Capture / Choose Verification Selfie';
+      }
+    }
 
     function promptForBackendUrl() {
       const current = localStorage.getItem('veriface_backend_override') || BACKEND_BASE;
@@ -1307,25 +1332,31 @@
 
     function getMediaUrl(path) {
       if (!path) return '';
-      // On GitHub Pages, serve student face photos directly from repository static folder 24/7 (offline ready!)
-      if (isGitHub) {
-        let clean = path;
-        if (clean.startsWith('http://') || clean.startsWith('https://')) {
-          try {
-            clean = new URL(clean).pathname;
-          } catch(e) {}
-        }
-        clean = clean.replace(/^\/+/, '');
-        if (!clean.startsWith('media/')) clean = 'media/' + clean;
-        return './' + clean;
-      }
       if (path.startsWith('http://') || path.startsWith('https://')) {
+        // Preserve Supabase signed URLs and external HTTPS image URLs verbatim
+        if (path.includes('supabase.co') || path.includes('token=') || !path.includes('/media/')) {
+          return path;
+        }
+        if (isGitHub) {
+          try {
+            let clean = new URL(path).pathname.replace(/^\/+/, '');
+            if (!clean.startsWith('media/')) clean = 'media/' + clean;
+            return './' + clean;
+          } catch (e) {
+            return path;
+          }
+        }
         try {
           const u = new URL(path);
           return `${BACKEND_BASE}${u.pathname}`;
         } catch(e) {
           return path;
         }
+      }
+      if (isGitHub) {
+        let clean = path.replace(/^\/+/, '');
+        if (!clean.startsWith('media/')) clean = 'media/' + clean;
+        return './' + clean;
       }
       if (path.startsWith('/')) return `${BACKEND_BASE}${path}`;
       return `${BACKEND_BASE}/${path}`;
@@ -1604,11 +1635,12 @@
           const formData = new FormData();
           formData.append('class_id', scan.classId);
           if (scan.subjectId) formData.append('subject_id', scan.subjectId);
+          formData.append('session_slot', scan.sessionSlot || 'SESSION_1');
           scan.photos.forEach(p => {
             formData.append('photos', p.blob, p.name);
           });
 
-          const res = await fetch(`${API_BASE}/attendance/process-photos/`, {
+          const res = await authFetch(`${API_BASE}/attendance/process-photos/`, {
             method: 'POST',
             body: formData
           });
@@ -1624,10 +1656,11 @@
 
         // 2. Commit queued attendance confirmations to central database
         for (const conf of queuedConfirms) {
-          const res = await fetch(`${API_BASE}/attendance/confirm/`, {
+          const payload = Object.assign({ session_slot: 'SESSION_1' }, conf.payload || {});
+          const res = await authFetch(`${API_BASE}/attendance/confirm/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(conf.payload)
+            body: JSON.stringify(payload)
           });
           if (res.ok) {
             await OfflineDB.removeQueuedConfirm(conf.id);
@@ -2250,10 +2283,17 @@
     async function loadBackendData() {
       const statusElem = document.getElementById('faculty-fetch-status');
       const studentFacStatus = document.getElementById('student-faculty-status');
+      if (!getAuthToken()) {
+        return false;
+      }
 
       try {
         // 1. Fetch Teachers
-        const teachersRes = await fetch(`${API_BASE}/users/teachers/`);
+        const teachersRes = await authFetch(`${API_BASE}/users/teachers/`);
+        if (teachersRes.status === 401) {
+          clearAuthSession();
+          return false;
+        }
         if (teachersRes.ok) {
           state.teachers = await teachersRes.json();
           renderTeachersList();
@@ -2265,14 +2305,18 @@
         }
 
         // 2. Fetch Classes
-        const classesRes = await fetch(`${API_BASE}/classes/`);
+        const classesRes = await authFetch(`${API_BASE}/classes/`);
         if (classesRes.ok) {
           state.classes = await classesRes.json();
           await OfflineDB.setRoster('classes', state.classes);
         }
 
         // 3. Fetch Students
-        const studentsRes = await fetch(`${API_BASE}/users/students/`);
+        const studentsRes = await authFetch(`${API_BASE}/users/students/`);
+        if (studentsRes.status === 401) {
+          clearAuthSession();
+          return false;
+        }
         if (studentsRes.ok) {
           state.students = await studentsRes.json();
           renderStudentsList();
@@ -2283,7 +2327,7 @@
 
         // 4. Fetch Attendance Logs (for dynamic sessions & classes conducted)
         try {
-          const attRes = await fetch(`${API_BASE}/attendance/`);
+          const attRes = await authFetch(`${API_BASE}/attendance/`);
           if (attRes.ok) {
             state.attendanceLogs = await attRes.json();
             await OfflineDB.setRoster('attendanceLogs', state.attendanceLogs);
@@ -2300,9 +2344,11 @@
         }
 
         updateNetworkStatus(true);
+        return true;
       } catch (err) {
         console.warn('Backend connection notice:', err);
         updateNetworkStatus(false);
+        return false;
       }
     }
 
@@ -2329,6 +2375,8 @@
     function selectTeacher(teacher, btnElem) {
       state.currentTeacher = teacher;
       document.getElementById('login-input').value = teacher.username;
+      const tInput = document.getElementById('teacher-login-username');
+      if (tInput) tInput.value = teacher.username;
       
       const errBox = document.getElementById('login-error-box');
       if (errBox) errBox.classList.add('hidden');
@@ -2476,6 +2524,8 @@
 
         const teacherUname = state.currentTeacher?.username || 'prof_sudipta';
         document.getElementById('login-input').value = teacherUname;
+        const tInput = document.getElementById('teacher-login-username');
+        if (tInput) tInput.value = teacherUname;
       } else if (r === 'student') {
         if (btnStudent) btnStudent.className = 'py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center';
         if (btnTeacher) btnTeacher.className = 'py-2.5 rounded-lg text-secondary text-center';
@@ -2483,16 +2533,11 @@
         if (secTeacher) secTeacher.classList.add('hidden');
         if (secStudent) secStudent.classList.remove('hidden');
         if (secAdmin) secAdmin.classList.add('hidden');
-        if (btnSubmitText) btnSubmitText.textContent = 'Enter Portal';
-        if (btnSubmitIcon) btnSubmitIcon.textContent = 'arrow_forward';
+        if (btnSubmitText) btnSubmitText.textContent = 'Verify Face & Enter Portal';
+        if (btnSubmitIcon) btnSubmitIcon.textContent = 'face_retouching_natural';
 
-        if (!state.selectedStudent && state.students.length) {
-          state.selectedStudent = state.students.find(s => s.username.toLowerCase().includes('sourjya')) || state.students[0];
-        }
-        const studentUname = state.selectedStudent?.username || 'Sourjya_Saha';
-        document.getElementById('login-input').value = studentUname;
-        const disp = document.getElementById('student-portal-username-display');
-        if (disp) disp.textContent = studentUname;
+        const stUname = document.getElementById('student-login-username')?.value?.trim() || state.selectedStudent?.username || '';
+        document.getElementById('login-input').value = stUname;
       } else { // admin
         if (btnAdmin) btnAdmin.className = 'py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center flex items-center justify-center gap-1';
         if (btnTeacher) btnTeacher.className = 'py-2.5 rounded-lg text-secondary text-center';
@@ -2510,6 +2555,8 @@
     function fillLogin(uname, r) {
       setLoginRole(r);
       document.getElementById('login-input').value = uname;
+      const tInput = document.getElementById('teacher-login-username');
+      if (r === 'teacher' && tInput) tInput.value = uname;
     }
 
     function renderFaceRegistry() {
@@ -2556,27 +2603,13 @@
         
         try {
           alert(`Uploading ${e.target.files.length} photo(s) for ${studentName} to extract 128-D facial vector...`);
-          const res = await fetch(`${API_BASE}/users/${studentId}/register-face/`, {
+          const res = await authFetch(`${API_BASE}/users/${studentId}/register-face/`, {
             method: 'POST',
             body: formData
           });
           const data = await res.json();
           if (res.ok) {
             alert(data.message || 'Face biometrics enrolled successfully!');
-            // Dual Cloud Sync to Supabase profiles table
-            const faceEmb = data.face_embedding || (data.user && data.user.face_embedding);
-            if (window.sbClient && faceEmb) {
-              const st = (state.students || []).find(s => s.id === studentId);
-              const uname = (data.user && data.user.username) || (st && st.username);
-              if (uname) {
-                window.sbClient.from('profiles').update({
-                  face_embedding: faceEmb,
-                  has_registered_face: true
-                }).eq('username', uname).then(() => {
-                  console.log('⚡ Synced fresh face embedding to Supabase Cloud profiles!');
-                });
-              }
-            }
             await loadBackendData();
             if (state.currentUserRole === 'admin') {
               setupAdminDashboard();
@@ -2602,9 +2635,9 @@
         const pwdInput = document.getElementById('admin-login-password');
         const password = pwdInput ? pwdInput.value.trim() : '';
 
-        if (!password) {
+        if (!adminUname || !password) {
           if (errBox && errText) {
-            errText.textContent = 'Administrator master password is required.';
+            errText.textContent = 'Administrator username and password are required.';
             errBox.classList.remove('hidden');
           }
           if (pwdInput) pwdInput.focus();
@@ -2618,50 +2651,26 @@
         if (submitTextElem) submitTextElem.textContent = 'Verifying Admin Access...';
 
         try {
-          let adminUser = null;
-          try {
-            const res = await fetch(`${API_BASE}/users/login/`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ username: adminUname, password: password, role: 'admin' })
-            });
-            const data = await res.json();
-            if (res.ok) {
-              adminUser = data.user;
-            } else if (password !== 'admin123') {
-              if (errBox && errText) {
-                errText.textContent = data.error || 'Incorrect admin password.';
-                errBox.classList.remove('hidden');
-              }
-              return;
+          const res = await fetch(`${API_BASE}/users/login/`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: adminUname, password: password })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.token || !data.user || data.role !== 'ADMIN') {
+            if (errBox && errText) {
+              errText.textContent = data.error || 'Invalid administrator credentials.';
+              errBox.classList.remove('hidden');
             }
-          } catch (netErr) {
-            console.warn('Admin login network note:', netErr);
-            if (password !== 'admin123') {
-              if (errBox && errText) {
-                errText.textContent = 'Invalid administrator credentials.';
-                errBox.classList.remove('hidden');
-              }
-              return;
-            }
+            return;
           }
 
-          if (!adminUser) {
-            adminUser = {
-              id: 0,
-              username: adminUname,
-              first_name: 'Master',
-              last_name: 'Admin',
-              role: 'ADMIN',
-              is_staff: true,
-              is_superuser: true
-            };
-          }
-
-          state.currentUser = adminUser;
+          setAuthSession(data.token, data.user, 'admin');
+          state.currentUser = data.user;
           state.currentUserRole = 'admin';
           if (pwdInput) pwdInput.value = '';
 
+          await loadBackendData();
           setupAdminDashboard();
           showAppForRole('admin');
         } catch (err) {
@@ -2677,50 +2686,72 @@
       }
 
       if (state.currentUserRole === 'student') {
-        // STUDENT LOGIN: 100% Passwordless
-        const uname = state.selectedStudent?.username || document.getElementById('login-input').value.trim() || 'ayush_nyas';
-        let student = state.students.find(s => s.username === uname) || state.selectedStudent;
-
-        try {
-          const res = await fetch(`${API_BASE}/users/login/`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: uname, role: 'student' })
-          });
-          const data = await res.json();
-          if (res.ok && data.user) {
-            student = data.user;
-          }
-        } catch (e) {
-          console.warn('Student login network note:', e);
-        }
-
-        if (!student) {
+        // STUDENT LOGIN: Biometric Face Verification
+        const uname = (document.getElementById('student-login-username')?.value || '').trim();
+        if (!uname || !studentSelfieFile) {
           if (errBox && errText) {
-            errText.textContent = 'Selected student profile was not found.';
+            errText.textContent = 'Please enter your student username and capture/select a verification selfie.';
             errBox.classList.remove('hidden');
           }
           return;
         }
 
-        state.currentUser = student;
-        state.currentUserRole = 'student';
-        setupStudentDashboard(student, state.selectedStudentFaculty);
-        showAppForRole('student');
-        if (student && student.id) {
-          subscribeStudentToWS(student.id);
+        const submitBtn = document.getElementById('btn-portal-submit');
+        const submitTextElem = document.getElementById('btn-portal-text');
+        const origText = submitTextElem ? submitTextElem.textContent : 'Verify Face & Enter Portal';
+        if (submitBtn) submitBtn.disabled = true;
+        if (submitTextElem) submitTextElem.textContent = 'Verifying Face Biometrics...';
+
+        try {
+          const cleanSelfie = await preprocessImageFile(studentSelfieFile);
+          const formData = new FormData();
+          formData.append('username', uname);
+          formData.append('photo', cleanSelfie);
+
+          const res = await fetch(`${API_BASE}/users/student-biometric-login/`, {
+            method: 'POST',
+            body: formData
+          });
+          const data = await res.json().catch(() => ({}));
+
+          if (!res.ok || !data.token || !data.user) {
+            if (errBox && errText) {
+              errText.textContent = data.error || 'Biometric verification failed.';
+              errBox.classList.remove('hidden');
+            }
+            return;
+          }
+
+          setAuthSession(data.token, data.user, 'student');
+          state.currentUser = data.user;
+          state.selectedStudent = data.user;
+          state.currentUserRole = 'student';
+          await loadBackendData();
+          setupStudentDashboard(data.user, state.selectedStudentFaculty);
+          showAppForRole('student');
+          if (data.user && data.user.id) {
+            subscribeStudentToWS(data.user.id);
+          }
+        } catch (err) {
+          if (errBox && errText) {
+            errText.textContent = 'Server connection error: ' + err.message;
+            errBox.classList.remove('hidden');
+          }
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+          if (submitTextElem) submitTextElem.textContent = origText;
         }
         return;
       }
 
-      // TEACHER LOGIN: Strict Admin-Assigned Password Required
-      const uname = document.getElementById('login-input').value.trim() || state.currentTeacher?.username || 'prof_sudipta';
+      // TEACHER LOGIN: Strict Password Required
+      const uname = (document.getElementById('teacher-login-username')?.value || document.getElementById('login-input').value || state.currentTeacher?.username || '').trim();
       const pwdInput = document.getElementById('login-password');
       const password = pwdInput ? pwdInput.value.trim() : '';
 
-      if (!password) {
+      if (!uname || !password) {
         if (errBox && errText) {
-          errText.textContent = 'Faculty password is required. Please enter the password assigned in Django Admin.';
+          errText.textContent = 'Faculty username and password are required.';
           errBox.classList.remove('hidden');
         }
         if (pwdInput) pwdInput.focus();
@@ -2737,13 +2768,13 @@
         const res = await fetch(`${API_BASE}/users/login/`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: uname, password: password, role: 'teacher' })
+          body: JSON.stringify({ username: uname, password: password })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
 
-        if (!res.ok) {
+        if (!res.ok || !data.token || !data.user) {
           if (errBox && errText) {
-            errText.textContent = data.error || 'Incorrect faculty password. Please verify the password set in Django Admin.';
+            errText.textContent = data.error || 'Invalid username or password.';
             errBox.classList.remove('hidden');
           }
           if (pwdInput) {
@@ -2754,14 +2785,14 @@
         }
 
         // Authentication Successful
-        const teacher = data.user || state.teachers.find(t => t.username === uname) || {
-          username: uname, first_name: 'Faculty', last_name: 'Member', department: 'Information Technology'
-        };
+        const teacher = data.user;
+        setAuthSession(data.token, teacher, 'teacher');
         state.currentUser = teacher;
         state.currentUserRole = 'teacher';
         state.currentTeacher = teacher;
         if (pwdInput) pwdInput.value = '';
 
+        await loadBackendData();
         setupTeacherDashboard(teacher);
         showAppForRole('teacher');
       } catch (err) {
@@ -3173,6 +3204,8 @@
     }
 
     function performLogout() {
+      clearAuthSession();
+      studentSelfieFile = null;
       state.currentUser = null;
       state.currentUserRole = 'teacher';
 
@@ -3194,7 +3227,9 @@
       const pwdInput = document.getElementById('login-password');
       if (pwdInput) pwdInput.value = '';
       const adminPwdInput = document.getElementById('admin-login-password');
-      if (adminPwdInput) adminPwdInput.value = 'admin123';
+      if (adminPwdInput) adminPwdInput.value = '';
+      const selfieLbl = document.getElementById('student-selfie-label');
+      if (selfieLbl) selfieLbl.textContent = 'Capture / Choose Verification Selfie';
       const errBox = document.getElementById('login-error-box');
       if (errBox) errBox.classList.add('hidden');
     }
@@ -3300,8 +3335,8 @@
     async function loadAttendanceHistory() {
       try {
         const [logsRes, studentsRes] = await Promise.all([
-          fetch(`${API_BASE}/attendance/`),
-          fetch(`${API_BASE}/users/students/`)
+          authFetch(`${API_BASE}/attendance/`),
+          authFetch(`${API_BASE}/users/students/`)
         ]);
         if (logsRes.ok) {
           const logs = await logsRes.json();
@@ -3871,14 +3906,16 @@
       }
 
       try {
+        const sessionSlot = document.getElementById('scan-session-slot')?.value || 'SESSION_1';
         const formData = new FormData();
         formData.append('class_id', state.selectedClassId);
         if (state.selectedSubjectId) {
           formData.append('subject_id', state.selectedSubjectId);
         }
+        formData.append('session_slot', sessionSlot);
         state.stagedFiles.forEach(f => formData.append('photos', f));
 
-        const res = await fetch(`${API_BASE}/attendance/process-photos/`, {
+        const res = await authFetch(`${API_BASE}/attendance/process-photos/`, {
           method: 'POST',
           body: formData
         });
@@ -4204,16 +4241,18 @@
 
       const now = new Date();
       const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const sessionSlot = state.attendanceDraft?.session_slot || document.getElementById('scan-session-slot')?.value || 'SESSION_1';
 
       const payload = {
         class_id: state.selectedClassId,
         subject_id: state.selectedSubjectId || 1,
+        session_slot: sessionSlot,
         date: todayStr,
         records: records
       };
 
       try {
-        const res = await fetch(`${API_BASE}/attendance/confirm/`, {
+        const res = await authFetch(`${API_BASE}/attendance/confirm/`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -4233,27 +4272,6 @@
         await OfflineDB.clearActiveDraft();
         await checkOfflineQueueStatus();
         text.textContent = 'Buffered in IndexedDB!';
-      }
-
-      // Sync confirmed records directly to Supabase Cloud PostgreSQL
-      if (window.sbClient && records.length) {
-        try {
-          const sbRows = records.map(r => ({
-            class_id: state.selectedClassId || 1,
-            subject_id: state.selectedSubjectId || 1,
-            student_id: r.student_id,
-            date: todayStr,
-            status: r.status,
-            confidence: r.confidence || 0.94,
-            verification_method: 'FACE_RECOGNITION'
-          }));
-          window.sbClient.from('attendance_logs').insert(sbRows).then(({ error }) => {
-            if (!error) console.log('☁️ Synced to Supabase Cloud PostgreSQL table attendance_logs!');
-            else console.warn('Supabase sync note:', error);
-          });
-        } catch (sbE) {
-          console.warn('Supabase sync notice:', sbE);
-        }
       }
 
       // Reset active draft and staged files
@@ -4537,9 +4555,9 @@
         }
         if (dept) dept.value = 'Information Technology';
         if (email) email.value = '';
-        if (pwd) pwd.value = 'teacher123';
+        if (pwd) pwd.value = '';
         if (pwdHint) pwdHint.textContent = 'Required for new faculty';
-        if (pwdNote) pwdNote.textContent = 'Default: teacher123 (faculty will use this to log in)';
+        if (pwdNote) pwdNote.textContent = 'Assign a strong password for faculty login.';
         if (saveLabel) saveLabel.textContent = 'Save Faculty';
       }
 
@@ -4588,7 +4606,7 @@
           endpoint = `${API_BASE}/users/${id}/admin-update-user/`;
         }
 
-        const res = await fetch(endpoint, {
+        const res = await authFetch(endpoint, {
           method: method,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -4598,22 +4616,6 @@
         if (!res.ok) {
           alert('Error: ' + (data.error || 'Failed to save faculty record.'));
           return;
-        }
-
-        // Dual Cloud Sync to Supabase profiles table
-        if (window.sbClient) {
-          try {
-            await window.sbClient.from('profiles').upsert({
-              username: uName,
-              first_name: fName,
-              last_name: lName,
-              role: 'TEACHER',
-              department: dept
-            }, { onConflict: 'username' });
-            console.log('⚡ Faculty synchronized to Supabase Cloud profiles!');
-          } catch (sbErr) {
-            console.warn('Supabase faculty sync notice:', sbErr);
-          }
         }
 
         showLiveToast({
@@ -4649,6 +4651,10 @@
       const saveLabel = document.getElementById('btn-save-student-label');
 
       updateStudentFormPhotosPreview();
+
+      if (cls && state.classes && state.classes.length > 0) {
+        cls.innerHTML = state.classes.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+      }
 
       if (student) {
         if (title) title.textContent = `Edit Student: ${student.first_name} ${student.last_name}`;
@@ -4779,7 +4785,7 @@
           endpoint = `${API_BASE}/users/${id}/admin-update-user/`;
         }
 
-        const res = await fetch(endpoint, {
+        const res = await authFetch(endpoint, {
           method: 'POST',
           body: formData
         });
@@ -4791,28 +4797,7 @@
         }
 
         const savedUser = data.user || {};
-        const faceEmb = savedUser.face_embedding || null;
-        const hasFace = !!(faceEmb && faceEmb.length > 0);
-
-        // Dual Cloud Sync to Supabase profiles table
-        if (window.sbClient) {
-          try {
-            await window.sbClient.from('profiles').upsert({
-              username: uName,
-              first_name: fName,
-              last_name: lName,
-              role: 'STUDENT',
-              department: dept,
-              roll_number: roll,
-              student_class_id: parseInt(clsId) || 1,
-              face_embedding: faceEmb,
-              has_registered_face: hasFace
-            }, { onConflict: 'username' });
-            console.log('⚡ Student & Face Biometrics synchronized to Supabase Cloud profiles!');
-          } catch (sbErr) {
-            console.warn('Supabase student sync notice:', sbErr);
-          }
-        }
+        const hasFace = !!savedUser.has_registered_face;
 
         showLiveToast({
           title: hasFace ? '🎉 Student & Face Biometrics Saved!' : '✅ Student Profile Saved',
@@ -4856,7 +4841,7 @@
       }
 
       try {
-        const res = await fetch(`${API_BASE}/users/${studentId}/register-face/`, {
+        const res = await authFetch(`${API_BASE}/users/${studentId}/register-face/`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ embedding: embedding, username: studentName })
@@ -4870,18 +4855,6 @@
             icon: 'verified_user',
             duration: 6000
           });
-
-          // Dual Cloud Sync to Supabase profiles table
-          if (window.sbClient && (data.face_embedding || (data.user && data.user.face_embedding))) {
-            const emb = data.face_embedding || data.user.face_embedding;
-            const uname = (data.user && data.user.username) || studentName;
-            window.sbClient.from('profiles').update({
-              face_embedding: emb,
-              has_registered_face: true
-            }).eq('username', uname).then(() => {
-              console.log('⚡ Synced linked face embedding to Supabase Cloud profiles!');
-            });
-          }
 
           // Mark student card present immediately in the draft
           const card = document.querySelector(`.student-item[data-student-id="${studentId}"]`);
@@ -4953,7 +4926,7 @@
       if (delBtn) delBtn.disabled = true;
 
       try {
-        const res = await fetch(`${API_BASE}/users/${userId}/`, {
+        const res = await authFetch(`${API_BASE}/users/${userId}/`, {
           method: 'DELETE'
         });
 
@@ -4961,16 +4934,6 @@
           const errData = await res.json().catch(() => ({}));
           alert('Error deleting user: ' + (errData.error || res.statusText));
           return;
-        }
-
-        // Dual Cloud Deletion from Supabase profiles table
-        if (window.sbClient) {
-          try {
-            await window.sbClient.from('profiles').delete().eq('username', username);
-            console.log(`⚡ Deleted '${username}' from Supabase Cloud profiles table.`);
-          } catch (sbErr) {
-            console.warn('Supabase delete notice:', sbErr);
-          }
         }
 
         showLiveToast({
@@ -5120,31 +5083,46 @@
       // 4. Check offline queue status
       await checkOfflineQueueStatus();
 
-      // 5. If live backend is reachable, fetch live data
-      await loadBackendData();
+      // 5. Restore authenticated session if valid token exists
+      const savedToken = localStorage.getItem('veriface_auth_token');
+      const savedUserRaw = localStorage.getItem('veriface_current_user');
+      const savedRole = localStorage.getItem('veriface_current_role');
+      if (savedToken && savedUserRaw && savedRole) {
+        try {
+          state.authToken = savedToken;
+          state.currentUser = JSON.parse(savedUserRaw);
+          state.currentUserRole = savedRole;
+          const loaded = await loadBackendData();
+          if (loaded === false) {
+            performLogout();
+          } else {
+            if (savedRole === 'admin') {
+              setupAdminDashboard();
+            } else if (savedRole === 'teacher') {
+              state.currentTeacher = state.currentUser;
+              setupTeacherDashboard(state.currentUser);
+            } else if (savedRole === 'student') {
+              state.selectedStudent = state.currentUser;
+              setupStudentDashboard(state.currentUser, state.selectedStudentFaculty);
+            }
+            showAppForRole(savedRole);
+          }
+        } catch (e) {
+          clearAuthSession();
+        }
+      }
 
       // 6. Initialize Real-Time WebSocket for scanning progress and live attendance alerts
       initWebSocket();
 
-      // 7. Auto-route to Student Portal if requested via URL param or Hash
+      // 7. Pre-select role tab if requested via URL param or Hash
       try {
         const urlParams = new URLSearchParams(window.location.search);
         const reqRole = urlParams.get('role');
-        const reqStudent = urlParams.get('student');
         const hash = (window.location.hash || '').toLowerCase();
 
-        if (reqRole === 'student' || hash === '#student' || reqStudent) {
+        if (!getAuthToken() && (reqRole === 'student' || hash === '#student')) {
           setLoginRole('student');
-          if (reqStudent) {
-            const match = state.students.find(s => 
-              s.username.toLowerCase() === reqStudent.toLowerCase() || 
-              (s.roll_number && s.roll_number.toLowerCase() === reqStudent.toLowerCase())
-            );
-            if (match) {
-              selectStudent(match, null);
-              performLogin();
-            }
-          }
         }
       } catch (err) {
         console.warn('URL routing notice:', err);

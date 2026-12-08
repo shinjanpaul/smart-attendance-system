@@ -8,6 +8,6 @@ services:
     region: oregon
     envVars:
       - key: USE_SQLITE
-        value: "True"
+        value: "False"
       - key: PYTHONUNBUFFERED
         value: "1"

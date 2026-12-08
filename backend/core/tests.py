@@ -78,83 +78,334 @@ class FaceRecognitionAIEngineTestCase(TestCase):
         self.assertGreater(dist, 0.9)
 
 
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from rest_framework.authtoken.models import Token
+
+
 class AttendanceAPITestCase(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
         self.client = APIClient()
 
         # Create class and subjects
         self.class_csea = StudentClass.objects.create(name='CSE-A', department='Computer Science')
         self.class_it3 = StudentClass.objects.create(name='IT-3rd-Year', department='Information Technology')
 
-        self.subject = Subject.objects.create(name='Data Structures', code='CS301', student_class=self.class_csea)
-
-        # Create teacher
+        self.admin = CustomUser.objects.create_user(
+            username='admin_test', password='StrongAdminPassword!1',
+            role='ADMIN', is_staff=True, is_superuser=True,
+        )
         self.teacher = CustomUser.objects.create_user(
-            username='prof_test', password='password123', role='TEACHER', department='Computer Science'
+            username='prof_test', password='StrongTeacherPassword!1',
+            role='TEACHER', department='Computer Science', is_staff=True,
+        )
+        self.other_teacher = CustomUser.objects.create_user(
+            username='prof_other', password='StrongTeacherPassword!2',
+            role='TEACHER', department='Information Technology', is_staff=True,
+        )
+
+        self.subject = Subject.objects.create(
+            name='Data Structures', code='CS301',
+            student_class=self.class_csea, teacher=self.teacher,
+        )
+        self.other_subject = Subject.objects.create(
+            name='Networks', code='IT501',
+            student_class=self.class_it3, teacher=self.other_teacher,
         )
 
         # Create students in CSE-A
         dummy_emb = generate_embedding(np.zeros((160, 160, 3), dtype=np.uint8))
         self.student1 = CustomUser.objects.create_user(
-            username='student1', password='password123', role='STUDENT',
+            username='student1', role='STUDENT',
             roll_number='ROLL01', student_class=self.class_csea, face_embedding=dummy_emb
         )
+        self.student1.set_unusable_password()
+        self.student1.save()
+
         self.student2 = CustomUser.objects.create_user(
-            username='student2', password='password123', role='STUDENT',
+            username='student2', role='STUDENT',
             roll_number='ROLL02', student_class=self.class_csea, face_embedding=dummy_emb
         )
+        self.student2.set_unusable_password()
+        self.student2.save()
 
         # Student in another class (IT-3rd-Year)
         self.student_other = CustomUser.objects.create_user(
-            username='student_other', password='password123', role='STUDENT',
+            username='student_other', role='STUDENT',
             roll_number='ROLL99', student_class=self.class_it3, face_embedding=dummy_emb
         )
+        self.student_other.set_unusable_password()
+        self.student_other.save()
+
+        self.admin_token = Token.objects.create(user=self.admin)
+        self.teacher_token = Token.objects.create(user=self.teacher)
+        self.student_token = Token.objects.create(user=self.student1)
 
     def test_09_class_scoped_matching_api(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
         res = self.client.get(f'/api/users/students/?class_id={self.class_csea.id}')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         student_ids = [s['id'] for s in res.data]
         self.assertIn(self.student1.id, student_ids)
         self.assertIn(self.student2.id, student_ids)
         self.assertNotIn(self.student_other.id, student_ids)
+        # Ensure biometric embedding vector is never exposed on GET
+        self.assertNotIn('face_embedding', res.data[0])
+        self.assertIn('has_registered_face', res.data[0])
 
-    def test_10_11_12_process_photos_multi_photo_and_deduplication(self):
+    def test_10_11_12_process_photos_multi_photo_and_session_slot(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
         photo1 = io.BytesIO(create_synthetic_face_image(1))
         photo1.name = 'photo1.jpg'
         photo2 = io.BytesIO(create_synthetic_face_image(1))
         photo2.name = 'photo2.jpg'
 
-        data = {
+        # Missing session_slot should fail with 400
+        res_bad = self.client.post('/api/attendance/process-photos/', {
             'class_id': self.class_csea.id,
             'subject_id': self.subject.id,
-            'photos': [photo1, photo2]
-        }
-        res = self.client.post('/api/attendance/process-photos/', data, format='multipart')
+            'photos': [photo1],
+        }, format='multipart')
+        self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        photo1.seek(0)
+        res = self.client.post('/api/attendance/process-photos/', {
+            'class_id': self.class_csea.id,
+            'subject_id': self.subject.id,
+            'session_slot': 'SESSION_1',
+            'photos': [photo1, photo2],
+        }, format='multipart')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data['total_photos_processed'], 2)
-        # Check Present + Absent breakdown
-        self.assertIn('present_students', res.data)
-        self.assertIn('absent_students', res.data)
+        self.assertEqual(res.data['session_slot'], 'SESSION_1')
+        # Strict class scope: only CSE-A students appear in present/absent roster
+        roster_ids = {s['id'] for s in res.data['present_students']} | {s['id'] for s in res.data['absent_students']}
+        self.assertNotIn(self.student_other.id, roster_ids)
 
-    def test_13_14_15_attendance_confirmation_and_duplicate_prevention(self):
+    def test_13_14_15_attendance_confirmation_and_multi_session_slots(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
         today = str(timezone.now().date())
-        payload = {
+        payload_s1 = {
             'class_id': self.class_csea.id,
             'subject_id': self.subject.id,
+            'session_slot': 'SESSION_1',
             'date': today,
             'records': [
                 {'student_id': self.student1.id, 'status': 'PRESENT', 'confidence': 0.95},
                 {'student_id': self.student2.id, 'status': 'ABSENT', 'confidence': 0.0},
             ]
         }
-        res = self.client.post('/api/attendance/confirm/', payload, format='json')
+        res = self.client.post('/api/attendance/confirm/', payload_s1, format='json')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(AttendanceLog.objects.count(), 2)
 
-        # Run confirmation second time (duplicate protection check)
-        res2 = self.client.post('/api/attendance/confirm/', payload, format='json')
+        # Re-confirming same SESSION_1 updates existing records (no duplicates)
+        res2 = self.client.post('/api/attendance/confirm/', payload_s1, format='json')
         self.assertEqual(res2.status_code, status.HTTP_200_OK)
-        self.assertEqual(AttendanceLog.objects.count(), 2) # Count remains 2 due to update_or_create
+        self.assertEqual(AttendanceLog.objects.count(), 2)
+
+        # Confirming SESSION_2 on same date preserves SESSION_1 and adds new slot
+        payload_s2 = dict(payload_s1, session_slot='SESSION_2')
+        res3 = self.client.post('/api/attendance/confirm/', payload_s2, format='json')
+        self.assertEqual(res3.status_code, status.HTTP_200_OK)
+        self.assertEqual(AttendanceLog.objects.count(), 4)
+
+    def test_17_api_permissions_and_uniform_login(self):
+        # 1. Unauthenticated requests rejected
+        self.client.credentials()
+        self.assertEqual(self.client.get('/api/users/').status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.client.get('/api/attendance/').status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.client.post('/api/users/admin-create-user/', {}).status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # 2. Uniform login error for unknown user vs wrong password
+        r_missing = self.client.post('/api/users/login/', {'username': 'nobody', 'password': 'x'}, format='json')
+        r_wrong = self.client.post('/api/users/login/', {'username': 'prof_test', 'password': 'wrong'}, format='json')
+        self.assertEqual(r_missing.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(r_wrong.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(r_missing.data['error'], r_wrong.data['error'])
+
+        # 3. Valid teacher login returns Token
+        r_ok = self.client.post('/api/users/login/', {'username': 'prof_test', 'password': 'StrongTeacherPassword!1'}, format='json')
+        self.assertEqual(r_ok.status_code, status.HTTP_200_OK)
+        self.assertIn('token', r_ok.data)
+
+        # 4. Student can only see self in /api/users/ and cannot access admin/teacher endpoints
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.student_token.key}')
+        r_stu_users = self.client.get('/api/users/')
+        self.assertEqual(r_stu_users.status_code, status.HTTP_200_OK)
+        self.assertEqual([u['id'] for u in r_stu_users.data], [self.student1.id])
+        self.assertEqual(self.client.post('/api/users/admin-create-user/', {'username': 'x'}).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post('/api/attendance/confirm/', {}).status_code, status.HTTP_403_FORBIDDEN)
+
+        # 5. Teacher cannot scan/confirm another teacher's subject or call admin-create-user
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+        self.assertEqual(self.client.post('/api/users/admin-create-user/', {'username': 'x'}).status_code, status.HTTP_403_FORBIDDEN)
+        r_forbidden_subj = self.client.post('/api/attendance/confirm/', {
+            'class_id': self.class_it3.id,
+            'subject_id': self.other_subject.id,
+            'session_slot': 'SESSION_1',
+            'records': [{'student_id': self.student_other.id, 'status': 'PRESENT'}],
+        }, format='json')
+        self.assertEqual(r_forbidden_subj.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 6. Admin can create & update students cleanly (and UnboundLocalError bug is gone)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+        r_create = self.client.post('/api/users/admin-create-user/', {
+            'role': 'STUDENT',
+            'username': 'new_student_1',
+            'first_name': 'New',
+            'last_name': 'Student',
+            'roll_number': 'IT999',
+            'student_class_id': self.class_csea.id,
+        })
+        self.assertEqual(r_create.status_code, status.HTTP_201_CREATED)
+        created_stu = CustomUser.objects.get(username='new_student_1')
+        self.assertFalse(created_stu.has_usable_password())
+
+        r_upd_admin = self.client.post(f'/api/users/{self.admin.id}/admin-update-user/', {
+            'username': self.admin.username,
+            'first_name': 'Master',
+        })
+        self.assertEqual(r_upd_admin.status_code, status.HTTP_200_OK)
+
+    @override_settings(DEBUG=False)
+    def test_18_debug_routes_blocked_when_debug_false(self):
+        from django.urls import clear_url_caches
+        import importlib
+        import core.urls
+        import smart_attendance.urls
+        importlib.reload(core.urls)
+        importlib.reload(smart_attendance.urls)
+        clear_url_caches()
+        res = self.client.get('/api/debug/engine/')
+        self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_19_real_classroom_photo_class_scoped_matching_and_biometric_login(self):
+        from pathlib import Path
+        from .ai_engine import decode_image_with_exif, generate_image_encodings
+
+        ayush_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'Ayush.jpeg'
+        if not ayush_path.exists():
+            self.skipTest('Sample student photo Ayush.jpeg not present on disk')
+
+        raw_bytes = ayush_path.read_bytes()
+        img = decode_image_with_exif(raw_bytes)
+        encs = generate_image_encodings(img)
+        self.assertTrue(encs, 'Expected at least 1 real face encoding in Ayush.jpeg')
+        ayush_vec = encs[0][1]
+        self.assertEqual(len(ayush_vec), 128)
+
+        # Enroll Ayush in CSE-A and also test a clone vector placed in IT-3rd-Year (different class)
+        self.student1.face_embedding = [ayush_vec]
+        self.student1.save(update_fields=['face_embedding'])
+        self.student_other.face_embedding = [ayush_vec]
+        self.student_other.save(update_fields=['face_embedding'])
+
+        # 1. Class-scoped scan for CSE-A matches student1 ONLY (never student_other)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+        photo_file = SimpleUploadedFile('classroom.jpg', raw_bytes, content_type='image/jpeg')
+        res = self.client.post('/api/attendance/process-photos/', {
+            'class_id': self.class_csea.id,
+            'subject_id': self.subject.id,
+            'session_slot': 'SESSION_1',
+            'photos': [photo_file],
+        }, format='multipart')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        present_ids = [s['id'] for s in res.data['present_students']]
+        self.assertIn(self.student1.id, present_ids)
+        self.assertNotIn(self.student_other.id, present_ids)
+
+        # 2. Student biometric login succeeds with matching photo and rejects mismatched student
+        self.client.credentials()
+        selfie = SimpleUploadedFile('selfie.jpg', raw_bytes, content_type='image/jpeg')
+        r_bio_ok = self.client.post('/api/users/student-biometric-login/', {
+            'username': self.student1.username,
+            'photo': selfie,
+        }, format='multipart')
+        self.assertEqual(r_bio_ok.status_code, status.HTTP_200_OK)
+        self.assertIn('token', r_bio_ok.data)
+
+        selfie2 = SimpleUploadedFile('selfie2.jpg', raw_bytes, content_type='image/jpeg')
+        r_bio_fail = self.client.post('/api/users/student-biometric-login/', {
+            'username': self.student2.username,
+            'photo': selfie2,
+        }, format='multipart')
+        self.assertEqual(r_bio_fail.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_20_admin_photo_upload_and_supabase_storage_backend(self):
+        import json
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from django.contrib.admin.sites import AdminSite
+        from django.test import RequestFactory
+        from .admin import CustomUserAdmin, CustomUserChangeForm
+        from .supabase_storage import SupabasePrivateStorage
+
+        ayush_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'Ayush.jpeg'
+        if not ayush_path.exists():
+            self.skipTest('Sample student photo Ayush.jpeg not present on disk')
+        raw_bytes = ayush_path.read_bytes()
+
+        # Verify SupabasePrivateStorage uploads privately and generates signed URLs without exposing key
+        called_requests = []
+
+        def fake_urlopen(req, timeout=15):
+            called_requests.append((req.get_method(), req.full_url, dict(req.header_items())))
+            mock_resp = MagicMock()
+            mock_resp.status = 200
+            if '/object/sign/' in req.full_url:
+                mock_resp.read.return_value = json.dumps({
+                    'signedURL': '/object/sign/student-profiles/profiles/Ayush.jpeg?token=signed-demo-ttl'
+                }).encode('utf-8')
+            else:
+                mock_resp.read.return_value = b'{}'
+            mock_resp.__enter__ = MagicMock(return_value=mock_resp)
+            mock_resp.__exit__ = MagicMock(return_value=False)
+            return mock_resp
+
+        with override_settings(
+            SUPABASE_URL='https://demo.supabase.co',
+            SUPABASE_SERVICE_ROLE_KEY='test-service-role-secret',
+            SUPABASE_STORAGE_BUCKET='student-profiles',
+            SUPABASE_SIGNED_URL_TTL=300,
+        ):
+            storage = SupabasePrivateStorage()
+            with patch('urllib.request.urlopen', side_effect=fake_urlopen):
+                saved_name = storage._save('profiles/Ayush.jpeg', SimpleUploadedFile('Ayush.jpeg', raw_bytes))
+                signed_url = storage.url(saved_name)
+
+            self.assertEqual(saved_name, 'profiles/Ayush.jpeg')
+            self.assertIn('/storage/v1/object/sign/student-profiles/profiles/Ayush.jpeg?token=signed-demo-ttl', signed_url)
+            self.assertNotIn('test-service-role-secret', signed_url)
+            self.assertEqual(called_requests[0][0], 'POST')
+            self.assertIn('/storage/v1/object/student-profiles/profiles/Ayush.jpeg', called_requests[0][1])
+
+        # Verify CustomUserAdmin.save_model updates student profile_picture and face_embedding
+        rf = RequestFactory()
+        upload = SimpleUploadedFile('Ayush.jpeg', raw_bytes, content_type='image/jpeg')
+        req = rf.post('/admin/core/customuser/')
+        req.user = self.admin
+        req._messages = MagicMock()
+        req.FILES.setlist('face_photos', [upload])
+
+        stu = CustomUser.objects.create_user(
+            username='admin_upload_stu',
+            role='STUDENT',
+            roll_number='IT888',
+            student_class=self.class_csea,
+        )
+        stu.set_unusable_password()
+        stu.save()
+
+        user_admin = CustomUserAdmin(CustomUser, AdminSite())
+        form = CustomUserChangeForm(instance=stu)
+        user_admin.save_model(req, stu, form, change=True)
+        stu.refresh_from_db()
+        self.assertTrue(bool(stu.profile_picture))
+        self.assertIsInstance(stu.face_embedding, list)
+        self.assertGreaterEqual(len(stu.face_embedding), 2)  # raw angle + normalized centroid
 
 
 from channels.testing import WebsocketCommunicator

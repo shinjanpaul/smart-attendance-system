@@ -1,10 +1,17 @@
 import cv2
 import numpy as np
+from django.db.models import Q
 from rest_framework import viewsets, permissions, status
+from rest_framework.authtoken.models import Token
 from rest_framework.response import Response
 from rest_framework.decorators import action
+from rest_framework.throttling import AnonRateThrottle
 from django.utils import timezone
 from .models import CustomUser, AttendanceLog, Task, Submission, StudentClass, Subject
+from .permissions import (
+    IsAdminRole, IsTeacherOrAdmin, IsAdminOrReadOnly,
+    is_admin_user, is_teacher_or_admin,
+)
 from .serializers import (
     UserSerializer, AttendanceLogSerializer, TaskSerializer,
     SubmissionSerializer, StudentClassSerializer, SubjectSerializer
@@ -13,21 +20,34 @@ from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from .ai_engine import (
     detect_all_faces, crop_and_preprocess_face, generate_embedding,
-    process_classroom_photos, decode_image_with_exif, ensure_8bit_rgb, MATCH_THRESHOLD
+    generate_image_encodings, process_classroom_photos,
+    decode_image_with_exif, ensure_8bit_rgb, euclidean_distance, MATCH_THRESHOLD
 )
+
+
+class LoginRateThrottle(AnonRateThrottle):
+    scope = 'login'
 
 
 class StudentClassViewSet(viewsets.ModelViewSet):
     queryset = StudentClass.objects.all()
     serializer_class = StudentClassSerializer
+    permission_classes = [IsAdminOrReadOnly]
 
 
 class SubjectViewSet(viewsets.ModelViewSet):
     queryset = Subject.objects.all()
     serializer_class = SubjectSerializer
+    permission_classes = [IsAdminOrReadOnly]
 
     def get_queryset(self):
-        queryset = Subject.objects.all()
+        queryset = Subject.objects.select_related('student_class', 'teacher').all()
+        user = self.request.user
+        if user.is_authenticated and not is_admin_user(user):
+            if getattr(user, 'role', '') == 'TEACHER':
+                queryset = queryset.filter(teacher=user)
+            elif getattr(user, 'role', '') == 'STUDENT' and user.student_class_id:
+                queryset = queryset.filter(student_class_id=user.student_class_id)
         class_id = self.request.query_params.get('class_id')
         if class_id:
             queryset = queryset.filter(student_class_id=class_id)
@@ -38,65 +58,88 @@ class UserViewSet(viewsets.ModelViewSet):
     queryset = CustomUser.objects.all()
     serializer_class = UserSerializer
 
-    @action(detail=False, methods=['post'])
+    def get_permissions(self):
+        if self.action in ('login', 'student_biometric_login'):
+            return [permissions.AllowAny()]
+        if self.action in ('create', 'update', 'partial_update', 'destroy', 'admin_create_user', 'admin_update_user'):
+            return [IsAdminRole()]
+        if self.action == 'register_face':
+            return [IsTeacherOrAdmin()]
+        return [permissions.IsAuthenticated()]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return CustomUser.objects.none()
+        if is_teacher_or_admin(user):
+            return CustomUser.objects.all()
+        return CustomUser.objects.filter(id=user.id)
+
+    @action(detail=False, methods=['post'], throttle_classes=[LoginRateThrottle])
     def login(self, request):
         username = request.data.get('username', '').strip()
         password = request.data.get('password', '')
 
-        if not username:
-            return Response({'error': 'Username is required.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Ensure realistic past attendance sessions exist in database
-        if AttendanceLog.objects.filter(student__username='shinjan_paul').count() != 18:
-            try:
-                from .attendance_seeder import seed_realistic_attendance
-                seed_realistic_attendance()
-            except Exception:
-                pass
-
-        # Ensure all curriculum subjects (IT801, IT802, IT803) exist for B.Tech IT class
-        try:
-            target_class = StudentClass.objects.filter(name__icontains='B.Tech IT').first()
-            if target_class:
-                Subject.objects.get_or_create(code='IT801', defaults={'name': 'Cloud Computing & Distributed Systems', 'student_class': target_class})
-                subj_802, created = Subject.objects.get_or_create(code='IT802', defaults={'name': 'Software Engineering & AI Systems', 'student_class': target_class})
-                if subj_802.student_class_id != target_class.id:
-                    subj_802.student_class = target_class
-                    subj_802.save()
-                Subject.objects.get_or_create(code='IT803', defaults={'name': 'Cyber & Information Security', 'student_class': target_class})
-        except Exception:
-            pass
+        if not username or not password:
+            return Response({'error': 'Invalid username or password.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         user = CustomUser.objects.filter(username__iexact=username).first()
-        if not user:
-            # Auto-seed database if user not found (e.g. freshly booted cloud container)
-            try:
-                from .attendance_seeder import seed_database_complete
-                seed_database_complete()
-                user = CustomUser.objects.filter(username__iexact=username).first()
-            except Exception as e:
-                print(f"[ERROR] Auto-seed on login: {e}")
+        if not user or not user.is_active or not user.has_usable_password() or not user.check_password(password):
+            return Response({'error': 'Invalid username or password.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        if not user:
-            return Response({'error': f"User '{username}' was not found in the database."}, status=status.HTTP_404_NOT_FOUND)
-
-        # Teachers and Admins MUST provide their password
-        if user.role in ('TEACHER', 'ADMIN') or user.is_staff or user.is_superuser:
-            if not password:
-                return Response({'error': f"{user.get_role_display()} password is required."}, status=status.HTTP_400_BAD_REQUEST)
-            if not user.check_password(password):
-                # Auto-heal default credentials if password matches standard setup
-                if password in ('teacher123', 'admin123', 'admin', 'teacher'):
-                    user.set_password(password)
-                    user.save(update_fields=['password'])
-                else:
-                    return Response({'error': f"Incorrect {user.get_role_display().lower()} password. Please verify credentials."}, status=status.HTTP_401_UNAUTHORIZED)
-
+        token, _ = Token.objects.get_or_create(user=user)
         serializer = self.get_serializer(user)
         return Response({
             'message': 'Login successful',
+            'token': token.key,
             'user': serializer.data,
             'role': user.role
+        }, status=status.HTTP_200_OK)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='student-biometric-login',
+        throttle_classes=[LoginRateThrottle],
+    )
+    def student_biometric_login(self, request):
+        username = request.data.get('username', '').strip()
+        photo = request.FILES.get('photo') or (request.FILES.getlist('photos')[:1] or [None])[0]
+
+        if not username or not photo:
+            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        student = CustomUser.objects.filter(
+            username__iexact=username,
+            role='STUDENT',
+            is_active=True,
+        ).first()
+        if not student or not student.face_embedding:
+            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        img = decode_image_with_exif(photo.read())
+        if img is None:
+            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        encs = generate_image_encodings(img)
+        if not encs:
+            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        probe_vec = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
+        stored = student.face_embedding
+        vectors = stored if (isinstance(stored, list) and stored and isinstance(stored[0], list)) else [stored]
+        best_dist = min(euclidean_distance(probe_vec, v) for v in vectors if isinstance(v, list) and len(v) == len(probe_vec))
+
+        if best_dist >= MATCH_THRESHOLD:
+            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        token, _ = Token.objects.get_or_create(user=student)
+        serializer = self.get_serializer(student)
+        return Response({
+            'message': 'Biometric login successful',
+            'token': token.key,
+            'user': serializer.data,
+            'role': student.role
         }, status=status.HTTP_200_OK)
 
     def destroy(self, request, *args, **kwargs):
@@ -140,14 +183,18 @@ class UserViewSet(viewsets.ModelViewSet):
             roll_number=roll_number
         )
 
+        if role in ('TEACHER', 'ADMIN') and not password:
+            return Response({'error': f"A secure password is required when creating a {role.lower()}."}, status=status.HTTP_400_BAD_REQUEST)
+
         if role == 'TEACHER':
             user.is_staff = True
-            user.set_password(password or 'teacher123')
+            user.set_password(password)
         elif role == 'ADMIN':
             user.is_staff = True
             user.is_superuser = True
-            user.set_password(password or 'admin123')
+            user.set_password(password)
         else: # STUDENT
+            user.set_unusable_password()
             if student_class_id:
                 try:
                     user.student_class_id = int(student_class_id)
@@ -201,8 +248,8 @@ class UserViewSet(viewsets.ModelViewSet):
         user = None
         username = request.data.get('username', '').strip()
         roll_number = request.data.get('roll_number', '').strip()
+        photos = request.FILES.getlist('photos') or request.FILES.getlist('photo')
 
-        # Prioritize exact username/roll lookup over arbitrary client-side integer ID
         if username:
             user = CustomUser.objects.filter(username__iexact=username).first()
         if not user and roll_number:
@@ -211,11 +258,6 @@ class UserViewSet(viewsets.ModelViewSet):
             user = self.get_object()
 
         role = request.data.get('role', '').upper()
-        if user and user.username.lower() == 'admin' and (role == 'STUDENT' or photos):
-            shinjan = CustomUser.objects.filter(username='shinjan_paul').first()
-            if shinjan:
-                user = shinjan
-
         first_name = request.data.get('first_name')
         last_name = request.data.get('last_name')
         email = request.data.get('email')
@@ -223,7 +265,6 @@ class UserViewSet(viewsets.ModelViewSet):
         roll_number = request.data.get('roll_number')
         student_class_id = request.data.get('student_class_id')
         password = request.data.get('password')
-        photos = request.FILES.getlist('photos') or request.FILES.getlist('photo')
 
         if first_name is not None:
             user.first_name = first_name.strip()
@@ -285,44 +326,22 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def students(self, request):
         class_id = request.query_params.get('class_id')
-        students = CustomUser.objects.filter(role='STUDENT')
-        if not students.exists() or not any(s.face_embedding for s in students):
-            try:
-                from .attendance_seeder import seed_database_complete
-                seed_database_complete()
-                students = CustomUser.objects.filter(role='STUDENT')
-            except Exception as e:
-                print(f"[ERROR] Auto-seed students: {e}")
-
-        for s in students:
-            if not s.face_embedding and s.profile_picture:
+        user = request.user
+        if not is_teacher_or_admin(user):
+            students = CustomUser.objects.filter(id=user.id, role='STUDENT')
+        else:
+            students = CustomUser.objects.filter(role='STUDENT')
+            if class_id:
                 try:
-                    from .attendance_seeder import extract_face_embedding_from_file
-                    emb = extract_face_embedding_from_file(str(s.profile_picture))
-                    if emb:
-                        s.face_embedding = emb
-                        s.save(update_fields=['face_embedding'])
-                except Exception:
+                    students = students.filter(student_class_id=int(class_id))
+                except (ValueError, TypeError):
                     pass
-
-        if class_id:
-            try:
-                students = students.filter(student_class_id=int(class_id))
-            except (ValueError, TypeError):
-                pass
         serializer = self.get_serializer(students, many=True)
         return Response(serializer.data)
 
     @action(detail=False, methods=['get'])
     def teachers(self, request):
         teachers = CustomUser.objects.filter(role='TEACHER')
-        if not teachers.exists():
-            try:
-                from .attendance_seeder import seed_database_complete
-                seed_database_complete()
-                teachers = CustomUser.objects.filter(role='TEACHER')
-            except Exception as e:
-                print(f"[ERROR] Auto-seed teachers: {e}")
         serializer = self.get_serializer(teachers, many=True)
         return Response(serializer.data)
 
@@ -340,10 +359,9 @@ class UserViewSet(viewsets.ModelViewSet):
                     student = CustomUser.objects.filter(first_name__iexact=parts[0]).first()
         if not student:
             student = self.get_object()
-        if student and student.username.lower() == 'admin':
-            shinjan = CustomUser.objects.filter(username='shinjan_paul').first()
-            if shinjan:
-                student = shinjan
+        if student.role != 'STUDENT':
+            return Response({'error': 'Face biometrics can only be linked to STUDENT accounts.'}, status=status.HTTP_400_BAD_REQUEST)
+
         raw_embedding = request.data.get('embedding')
         photos = request.FILES.getlist('photos') or request.FILES.getlist('photo')
 
@@ -365,15 +383,10 @@ class UserViewSet(viewsets.ModelViewSet):
 
             student.face_embedding = existing
             student.save()
-            try:
-                from .supabase_sync import push_user_to_supabase
-                push_user_to_supabase(student)
-            except Exception as e:
-                print(f"[Supabase Sync register_face raw]: {e}")
             return Response({
                 'message': f"Successfully linked camera face vector to {student.username}!",
                 'student_id': student.id,
-                'face_embedding': student.face_embedding,
+                'has_registered_face': True,
                 'user': self.get_serializer(student).data,
                 'angles_enrolled': len(existing)
             }, status=status.HTTP_200_OK)
@@ -410,16 +423,11 @@ class UserViewSet(viewsets.ModelViewSet):
         student.face_embedding = all_embs
         student.profile_picture = last_photo_file
         student.save()
-        try:
-            from .supabase_sync import push_user_to_supabase
-            push_user_to_supabase(student)
-        except Exception as e:
-            print(f"[Supabase Sync register_face photos]: {e}")
 
         return Response({
             'message': f'Face embedding successfully registered for {student.username} using {len(valid_embeddings)} photo(s)!',
             'student_id': student.id,
-            'face_embedding': student.face_embedding,
+            'has_registered_face': True,
             'user': self.get_serializer(student).data,
             'photos_processed': len(valid_embeddings),
             'angles_enrolled': len(all_embs)
@@ -430,12 +438,35 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
     queryset = AttendanceLog.objects.all().order_by('-timestamp')
     serializer_class = AttendanceLogSerializer
 
+    def get_permissions(self):
+        if self.action in ('process_photos', 'confirm_attendance', 'create', 'update', 'partial_update', 'destroy'):
+            return [IsTeacherOrAdmin()]
+        return [permissions.IsAuthenticated()]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = AttendanceLog.objects.select_related('student', 'student_class', 'subject').order_by('-timestamp')
+        if not user or not user.is_authenticated:
+            return qs.none()
+        if is_admin_user(user):
+            return qs
+        if getattr(user, 'role', '') == 'TEACHER':
+            return qs.filter(subject__teacher=user)
+        return qs.filter(student=user)
+
     @action(detail=False, methods=['post'], url_path='process-photos')
     def process_photos(self, request):
         try:
             class_id = request.data.get('class_id')
             subject_id = request.data.get('subject_id')
+            session_slot = (request.data.get('session_slot') or '').strip()
             photos = request.FILES.getlist('photos')
+
+            if not session_slot:
+                return Response(
+                    {'error': 'session_slot is required (e.g. SESSION_1, SESSION_2).'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             # Clean class_id safely
             clean_class_id = None
@@ -453,73 +484,24 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                 except (ValueError, TypeError):
                     clean_subject_id = None
 
+            # Enforce teacher subject ownership if teacher is assigned
+            if clean_subject_id and not is_admin_user(request.user):
+                subj = Subject.objects.filter(id=clean_subject_id).first()
+                if subj and subj.teacher_id and subj.teacher_id != request.user.id:
+                    return Response(
+                        {'error': 'You are not assigned to teach this subject.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
             if not photos:
                 return Response({'error': 'At least one photo file is required for AI attendance scanning.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            # 1. Fetch ALL enrolled students in the database
-            all_students = list(CustomUser.objects.filter(role='STUDENT'))
-            if not all_students or not any(s.face_embedding for s in all_students):
-                try:
-                    from .attendance_seeder import seed_database_complete
-                    seed_database_complete()
-                    all_students = list(CustomUser.objects.filter(role='STUDENT'))
-                except Exception as seed_err:
-                    print(f"[AI] Auto-seeding on process_photos: {seed_err}")
-
-            # Pull cloud biometrics from Supabase if available
-            try:
-                from .supabase_sync import pull_embeddings_from_supabase
-                pull_embeddings_from_supabase()
-                all_students = list(CustomUser.objects.filter(role='STUDENT'))
-            except Exception:
-                pass
-
-            # If Shinjan's biometrics were saved to user 1 (admin) in a previous edit, auto-transfer:
-            admin_user = CustomUser.objects.filter(username='admin').first()
-            shinjan_user = CustomUser.objects.filter(username='shinjan_paul').first()
-            if admin_user and admin_user.face_embedding and shinjan_user:
-                shinjan_user.face_embedding = admin_user.face_embedding
-                if admin_user.profile_picture:
-                    shinjan_user.profile_picture = admin_user.profile_picture
-                shinjan_user.save()
-                admin_user.face_embedding = None
-                admin_user.save(update_fields=['face_embedding'])
-                print("[AI FIX] Automatically transferred Shinjan's biometrics from admin slot!")
-
-            if shinjan_user and shinjan_user not in all_students:
-                shinjan_user.role = 'STUDENT'
-                shinjan_user.save(update_fields=['role'])
-                all_students.append(shinjan_user)
-
-            # 2. Ensure EVERY enrolled student has their 128-D face embedding populated
-            for s in all_students:
-                if not s.face_embedding and s.profile_picture:
-                    try:
-                        from .attendance_seeder import extract_face_embedding_from_file
-                        emb = extract_face_embedding_from_file(str(s.profile_picture))
-                        if emb:
-                            s.face_embedding = emb
-                            s.save(update_fields=['face_embedding'])
-                            print(f"[AI] Successfully generated embedding on the fly for {s.username}")
-                    except Exception as e:
-                        print(f"[AI] Embedding calculation error for {s.username}: {e}")
-
-            # 3. Determine cohort and matching candidates
-            class_students = []
+            # 1. Fetch class-scoped enrolled students strictly from the unified database
+            students_qs = CustomUser.objects.filter(role='STUDENT')
             if clean_class_id:
-                class_students = [s for s in all_students if s.student_class_id == clean_class_id]
-
-            if not class_students:
-                target_class = StudentClass.objects.filter(name__icontains='B.Tech IT').first()
-                if target_class:
-                    class_students = [s for s in all_students if s.student_class_id == target_class.id]
-                    if not clean_class_id:
-                        clean_class_id = target_class.id
-
-            # Fallback to all_students so no student is ever excluded from face recognition
-            if not class_students:
-                class_students = all_students
-            match_candidates = all_students if len(all_students) >= len(class_students) else class_students
+                match_candidates = list(students_qs.filter(student_class_id=clean_class_id))
+            else:
+                match_candidates = list(students_qs)
 
             total_photos = len(photos)
 
@@ -545,22 +527,12 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                     import time
                     time.sleep(0.3)
 
-            print(f"\n========================================================")
-            print(f"[AI SCAN START] Received {len(photos)} photo(s). Candidates: {len(match_candidates)}")
-            for idx, p in enumerate(photos):
-                print(f"  [AI SCAN FILE #{idx+1}] name={getattr(p, 'name', 'unnamed')}, size={getattr(p, 'size', 'unknown')} bytes")
-            print(f"========================================================")
-
             photo_bytes_list = [p.read() for p in photos]
             draft_result = process_classroom_photos(
                 photo_bytes_list,
                 match_candidates,
                 progress_callback=ws_progress_callback
             )
-            print(f"[AI SCAN RESULT] Photos={draft_result.get('total_photos_processed')}, Faces={draft_result.get('total_faces_detected')}, Present={draft_result.get('present_count')}, Absent={draft_result.get('absent_count')}")
-            for m in draft_result.get('match_details', []):
-                print(f"  [AI SCAN MATCH] Photo#{m.get('photo_index')}: {m.get('student_name')} (ID: {m.get('student_id')}), Dist: {m.get('distance')}, Closest: {m.get('closest_candidate')}")
-
 
             # Broadcast scan completion event
             if channel_layer:
@@ -581,6 +553,7 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
 
             draft_result['class_id'] = clean_class_id or 1
             draft_result['subject_id'] = clean_subject_id
+            draft_result['session_slot'] = session_slot
             draft_result['date'] = str(timezone.now().date())
 
             return Response(draft_result, status=status.HTTP_200_OK)
@@ -596,11 +569,23 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
     def confirm_attendance(self, request):
         class_id = request.data.get('class_id')
         subject_id = request.data.get('subject_id')
+        session_slot = (request.data.get('session_slot') or '').strip()
         att_date = request.data.get('date', str(timezone.now().date()))
         records = request.data.get('records', [])
 
-        if not class_id or not records:
-            return Response({'error': 'class_id and records are required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not class_id or not session_slot or not records:
+            return Response(
+                {'error': 'class_id, session_slot, and records are required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if subject_id and not is_admin_user(request.user):
+            subj = Subject.objects.filter(id=subject_id).first()
+            if subj and subj.teacher_id and subj.teacher_id != request.user.id:
+                return Response(
+                    {'error': 'You are not assigned to confirm attendance for this subject.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         created_logs = []
         updated_logs = []
@@ -610,27 +595,21 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
             att_status = rec.get('status', 'PRESENT')
             confidence = rec.get('confidence', 1.0)
 
-            # Strict guard: Only record attendance for verified STUDENT accounts
             student_user = CustomUser.objects.filter(id=student_id, role='STUDENT').first()
             if not student_user:
                 continue
 
-            # Check if an attendance record already exists for this student + subject + class on this date
             filter_kwargs = {
                 'student_id': student_id,
-                'date': att_date
+                'student_class_id': class_id,
+                'subject_id': subject_id,
+                'date': att_date,
+                'session_slot': session_slot,
             }
-            if subject_id:
-                filter_kwargs['subject_id'] = subject_id
-            if class_id:
-                filter_kwargs['student_class_id'] = class_id
 
             existing_log = AttendanceLog.objects.filter(**filter_kwargs).first()
             if existing_log:
                 existing_log.status = att_status
-                existing_log.student_class_id = class_id
-                if subject_id:
-                    existing_log.subject_id = subject_id
                 existing_log.verification_method = 'FACE_RECOGNITION'
                 existing_log.confidence_score = confidence
                 existing_log.save()
@@ -640,6 +619,7 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                     student=student_user,
                     student_class_id=class_id,
                     subject_id=subject_id,
+                    session_slot=session_slot,
                     date=att_date,
                     status=att_status,
                     verification_method='FACE_RECOGNITION',
@@ -663,6 +643,7 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                         'class_id': int(class_id),
                         'subject_name': subject_name,
                         'subject_code': subject_code,
+                        'session_slot': session_slot,
                         'teacher_name': teacher_name,
                         'date': att_date,
                         'records': records
@@ -675,6 +656,7 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
             'message': 'Attendance confirmed and saved successfully to database!',
             'created_records_count': len(created_logs),
             'updated_records_count': len(updated_logs),
+            'session_slot': session_slot,
             'date': att_date
         }, status=status.HTTP_200_OK)
 
@@ -683,10 +665,44 @@ class TaskViewSet(viewsets.ModelViewSet):
     queryset = Task.objects.all().order_by('-created_at')
     serializer_class = TaskSerializer
 
+    def get_permissions(self):
+        if self.action in ('create', 'update', 'partial_update', 'destroy'):
+            return [IsTeacherOrAdmin()]
+        return [permissions.IsAuthenticated()]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = Task.objects.all().order_by('-created_at')
+        if not user or not user.is_authenticated:
+            return qs.none()
+        if is_teacher_or_admin(user):
+            return qs
+        return qs.filter(Q(assigned_to__isnull=True) | Q(assigned_to=user))
+
 
 class SubmissionViewSet(viewsets.ModelViewSet):
     queryset = Submission.objects.all().order_by('-submitted_at')
     serializer_class = SubmissionSerializer
+
+    def get_permissions(self):
+        if self.action in ('update', 'partial_update', 'destroy'):
+            return [IsTeacherOrAdmin()]
+        return [permissions.IsAuthenticated()]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = Submission.objects.all().order_by('-submitted_at')
+        if not user or not user.is_authenticated:
+            return qs.none()
+        if is_teacher_or_admin(user):
+            return qs
+        return qs.filter(student=user)
+
+    def perform_create(self, serializer):
+        if not is_teacher_or_admin(self.request.user):
+            serializer.save(student=self.request.user)
+        else:
+            serializer.save()
 
 
 from django.http import HttpResponse, JsonResponse
@@ -1014,6 +1030,7 @@ def re_enroll_students_view(request):
         results['hammad_akhter'] = "Cleared collapsed embedding (no photo registered)"
 
     return JsonResponse({"re_enrolled": results}, json_dumps_params={'indent': 2})
+
 
 
 

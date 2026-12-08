@@ -17,6 +17,14 @@ class Subject(models.Model):
     name = models.CharField(max_length=100, help_text="e.g. Data Structures")
     code = models.CharField(max_length=20, help_text="e.g. CS301")
     student_class = models.ForeignKey(StudentClass, on_delete=models.CASCADE, related_name='subjects')
+    teacher = models.ForeignKey(
+        'CustomUser',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='subjects_taught',
+        limit_choices_to={'role': 'TEACHER'}
+    )
 
     def __str__(self):
         return f"{self.code} - {self.name} ({self.student_class.name})"
@@ -52,6 +60,7 @@ class AttendanceLog(models.Model):
     student = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='attendance_logs')
     student_class = models.ForeignKey(StudentClass, on_delete=models.CASCADE, related_name='attendance_logs', blank=True, null=True)
     subject = models.ForeignKey(Subject, on_delete=models.CASCADE, related_name='attendance_logs', blank=True, null=True)
+    session_slot = models.CharField(max_length=50, default='SESSION_1')
     date = models.DateField(default=timezone.now)
     timestamp = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PRESENT')
@@ -60,8 +69,8 @@ class AttendanceLog(models.Model):
     snapshot = models.ImageField(upload_to='attendance_snapshots/', blank=True, null=True)
 
     class Meta:
-        # Enforce unique attendance log per student + class + subject + date
-        unique_together = ('student', 'student_class', 'subject', 'date')
+        # Enforce unique attendance log per student + class + subject + date + session_slot
+        unique_together = ('student', 'student_class', 'subject', 'date', 'session_slot')
 
     def __str__(self):
         subj_name = self.subject.name if self.subject else "General"

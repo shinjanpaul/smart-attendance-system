@@ -9,27 +9,13 @@ from .models import CustomUser, AttendanceLog, Task, Submission, StudentClass, S
 class StudentClassAdmin(admin.ModelAdmin):
     list_display = ('name', 'department')
     search_fields = ('name', 'department')
-    actions = ['sync_classes_to_supabase_action']
-
-    @admin.action(description="☁️ Sync selected classes to Supabase Cloud")
-    def sync_classes_to_supabase_action(self, request, queryset):
-        from .supabase_sync import push_class_to_supabase
-        count = sum(1 for c in queryset if push_class_to_supabase(c))
-        self.message_user(request, f"✓ Successfully synced {count} of {queryset.count()} classes to Supabase Cloud!")
 
 
 @admin.register(Subject)
 class SubjectAdmin(admin.ModelAdmin):
-    list_display = ('name', 'code', 'student_class')
-    list_filter = ('student_class',)
-    search_fields = ('name', 'code')
-    actions = ['sync_subjects_to_supabase_action']
-
-    @admin.action(description="☁️ Sync selected subjects to Supabase Cloud")
-    def sync_subjects_to_supabase_action(self, request, queryset):
-        from .supabase_sync import push_subject_to_supabase
-        count = sum(1 for s in queryset if push_subject_to_supabase(s))
-        self.message_user(request, f"✓ Successfully synced {count} of {queryset.count()} subjects to Supabase Cloud!")
+    list_display = ('name', 'code', 'student_class', 'teacher')
+    list_filter = ('student_class', 'teacher')
+    search_fields = ('name', 'code', 'teacher__username')
 
 
 class MultipleFileInput(forms.FileInput):
@@ -79,7 +65,6 @@ class CustomUserChangeForm(UserChangeForm):
 class CustomUserAdmin(UserAdmin):
     form = CustomUserChangeForm
     add_form = CustomUserCreationForm
-    actions = ['sync_users_to_supabase_action']
     add_fieldsets = (
         ('Account Credentials', {
             'classes': ('wide',),
@@ -106,12 +91,6 @@ class CustomUserAdmin(UserAdmin):
     def has_face_indexed(self, obj):
         return bool(obj.face_embedding)
 
-    @admin.action(description="☁️ Sync selected users & biometrics to Supabase Cloud")
-    def sync_users_to_supabase_action(self, request, queryset):
-        from .supabase_sync import push_user_to_supabase
-        count = sum(1 for u in queryset if push_user_to_supabase(u))
-        self.message_user(request, f"✓ Successfully synced {count} of {queryset.count()} selected users & biometrics to Supabase Cloud!")
-
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
 
@@ -123,80 +102,77 @@ class CustomUserAdmin(UserAdmin):
                 from .ai_engine import decode_image_with_exif, generate_image_encodings
                 valid_embeddings = []
                 for p_file in uploaded_face_photos:
+                    if hasattr(p_file, 'seek'):
+                        p_file.seek(0)
                     img = decode_image_with_exif(p_file.read())
                     if img is not None:
                         encs = generate_image_encodings(img)
                         if encs:
-                            valid_embeddings.append(encs[0][1])
+                            primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
+                            valid_embeddings.append(primary_enc)
+                    if hasattr(p_file, 'seek'):
+                        p_file.seek(0)
 
                 if valid_embeddings:
-                    centroid = np.mean(valid_embeddings, axis=0)
-                    obj.face_embedding = centroid.tolist()
+                    avg_emb = np.mean(np.array(valid_embeddings, dtype=np.float32), axis=0)
+                    norm = np.linalg.norm(avg_emb)
+                    if norm > 0:
+                        avg_emb = avg_emb / norm
+                    all_embs = [e for e in valid_embeddings]
+                    all_embs.append(avg_emb.tolist())
+                    obj.face_embedding = all_embs
                     if not obj.profile_picture:
-                        obj.profile_picture = uploaded_face_photos[0]
+                        obj.profile_picture = uploaded_face_photos[-1]
                     obj.save()
                     self.message_user(
                         request,
-                        f"✓ Extracted and indexed 128-D centroid face biometrics from {len(valid_embeddings)} photos for {obj.username}!"
+                        f"Extracted and indexed {len(valid_embeddings)}-angle 128-D face biometrics for {obj.username}."
                     )
                 else:
                     self.message_user(
                         request,
-                        "⚠️ Note: No clear face detected in the uploaded face photos.",
+                        "Note: No clear face detected in the uploaded face photos.",
                         level=messages.WARNING
                     )
             except Exception as e:
                 self.message_user(request, f"Face biometric processing notice: {e}", level=messages.WARNING)
 
-        # 2. Or fallback to single profile_picture if no multi-photos uploaded
-        elif obj.profile_picture and not obj.face_embedding:
+        # 2. Re-extract from single profile_picture if uploaded/changed or missing face_embedding
+        elif obj.profile_picture and (not obj.face_embedding or 'profile_picture' in getattr(form, 'changed_data', [])):
             try:
                 from .ai_engine import decode_image_with_exif, generate_image_encodings
-                import os
-                if os.path.exists(obj.profile_picture.path):
-                    with open(obj.profile_picture.path, 'rb') as f:
-                        img = decode_image_with_exif(f.read())
+                img_bytes = None
+                if 'profile_picture' in request.FILES:
+                    f_obj = request.FILES['profile_picture']
+                    if hasattr(f_obj, 'seek'):
+                        f_obj.seek(0)
+                    img_bytes = f_obj.read()
+                    if hasattr(f_obj, 'seek'):
+                        f_obj.seek(0)
+                else:
+                    with obj.profile_picture.open('rb') as f:
+                        img_bytes = f.read()
+
+                if img_bytes:
+                    img = decode_image_with_exif(img_bytes)
                     if img is not None:
                         encs = generate_image_encodings(img)
                         if encs:
-                            obj.face_embedding = encs[0][1]
+                            primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
+                            obj.face_embedding = [primary_enc]
                             obj.save(update_fields=['face_embedding'])
-                            self.message_user(request, f"✓ Extracted 128-D face biometrics from {obj.username}'s profile photo!")
+                            self.message_user(request, f"Extracted 128-D face biometrics from {obj.username}'s profile photo.")
                         else:
-                            self.message_user(request, f"⚠️ Note: No clear face detected in {obj.username}'s profile photo. Face biometrics not indexed.", level=messages.WARNING)
+                            self.message_user(request, f"Note: No clear face detected in {obj.username}'s profile photo. Face biometrics not indexed.", level=messages.WARNING)
             except Exception as e:
                 self.message_user(request, f"Biometric processing notice: {e}", level=messages.WARNING)
-
-        # 3. Explicitly push updated user and biometrics to Supabase Cloud
-        try:
-            from .supabase_sync import push_user_to_supabase
-            if push_user_to_supabase(obj):
-                self.message_user(request, f"☁️ Automatically synchronized '{obj.username}' and biometrics to Supabase Cloud!")
-        except Exception as e:
-            print(f"[Supabase Admin Sync]: {e}")
 
 
 @admin.register(AttendanceLog)
 class AttendanceLogAdmin(admin.ModelAdmin):
-    list_display = ('student', 'student_class', 'subject', 'status', 'verification_method', 'confidence_score', 'date', 'timestamp')
-    list_filter = ('status', 'verification_method', 'student_class', 'subject', 'date')
+    list_display = ('student', 'student_class', 'subject', 'session_slot', 'status', 'verification_method', 'confidence_score', 'date', 'timestamp')
+    list_filter = ('status', 'verification_method', 'session_slot', 'student_class', 'subject', 'date')
     search_fields = ('student__username', 'student__roll_number')
-    actions = ['sync_attendance_to_supabase_action']
-
-    @admin.action(description="☁️ Sync selected attendance logs to Supabase Cloud")
-    def sync_attendance_to_supabase_action(self, request, queryset):
-        from .supabase_sync import push_attendance_log_to_supabase
-        count = sum(1 for log in queryset if push_attendance_log_to_supabase(log))
-        self.message_user(request, f"✓ Successfully synced {count} of {queryset.count()} attendance logs to Supabase Cloud!")
-
-    def save_model(self, request, obj, form, change):
-        super().save_model(request, obj, form, change)
-        try:
-            from .supabase_sync import push_attendance_log_to_supabase
-            if push_attendance_log_to_supabase(obj):
-                self.message_user(request, f"☁️ Automatically synchronized attendance log to Supabase Cloud!")
-        except Exception as e:
-            print(f"[Supabase Attendance Sync]: {e}")
 
 
 @admin.register(Task)

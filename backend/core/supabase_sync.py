@@ -9,10 +9,19 @@ import os
 import json
 import urllib.request
 import urllib.error
+from django.conf import settings
 from django.utils import timezone
 
-SUPABASE_URL = "https://ymcakklhzkuylowlhzms.supabase.co/rest/v1"
-SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltY2Fra2xoemt1eWxvd2xoem1zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg2ODQ5MTksImV4cCI6MjEwNDI2MDkxOX0.B7E5E_mtAtOIWKNG0bRVrcg6Z2LOJnMpYtDYc70Xmt4"
+_base_sb_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+SUPABASE_URL = f"{_base_sb_url}/rest/v1" if _base_sb_url else ""
+SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+
+
+def _is_legacy_rest_sync_active():
+    db_engine = settings.DATABASES.get('default', {}).get('ENGINE', '')
+    if 'postgresql' in db_engine or not getattr(settings, 'USE_SQLITE', True):
+        return False
+    return bool(SUPABASE_URL and SUPABASE_KEY and getattr(settings, 'ENABLE_LEGACY_SUPABASE_SYNC', False))
 
 # In-memory mapping of username -> Supabase profiles.id
 _SUPABASE_USER_ID_CACHE = {}
@@ -36,9 +45,9 @@ def _get_headers(prefer=None):
 def push_user_to_supabase(user):
     """
     Saves or updates a CustomUser profile (with 128-D face embedding) into Supabase Cloud 'profiles' table.
-    Called automatically on every Django Admin save, REST API update, or seeder execution.
+    No-op when PostgreSQL is active (Django writes directly to Supabase PostgreSQL).
     """
-    if not user or not user.username:
+    if not _is_legacy_rest_sync_active() or not user or not user.username:
         return False
 
     # Skip raw admin password hashes or non-essential temp records
@@ -384,9 +393,11 @@ def push_attendance_log_to_supabase(log):
 
 def pull_embeddings_from_supabase():
     """
-    Restores 128-D face embeddings from Supabase Cloud PostgreSQL 'profiles' table into local Django DB.
-    Guarantees user-enrolled biometrics survive Render container redeployments and disk wipes.
+    Restores missing student profiles & embeddings from Supabase Cloud into local DB.
+    No-op when running directly on Supabase PostgreSQL (already the single source of truth).
     """
+    if not _is_legacy_rest_sync_active():
+        return 0
     try:
         url = f"{SUPABASE_URL}/profiles?select=username,face_embedding,has_registered_face"
         req = urllib.request.Request(url, headers=_get_headers())

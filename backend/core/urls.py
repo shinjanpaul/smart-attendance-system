@@ -14,11 +14,17 @@ router.register(r'attendance', AttendanceLogViewSet, basename='attendance')
 router.register(r'tasks', TaskViewSet, basename='task')
 router.register(r'submissions', SubmissionViewSet, basename='submission')
 
+from django.conf import settings
+
 urlpatterns = [
-    path('debug/engine/', debug_engine, name='debug-engine'),
-    path('debug/face-trace/', debug_face_trace, name='debug-face-trace'),
-    path('debug/re-enroll/', re_enroll_students_view, name='debug-re-enroll'),
     path('app/', frontend_view, name='frontend-app'),
     path('portal/', frontend_view, name='frontend-portal'),
     path('', include(router.urls)),
 ]
+
+if settings.DEBUG:
+    urlpatterns = [
+        path('debug/engine/', debug_engine, name='debug-engine'),
+        path('debug/face-trace/', debug_face_trace, name='debug-face-trace'),
+        path('debug/re-enroll/', re_enroll_students_view, name='debug-re-enroll'),
+    ] + urlpatterns

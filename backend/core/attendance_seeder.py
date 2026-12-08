@@ -108,7 +108,23 @@ def seed_database_complete():
     if 'test' in sys.argv:
         return
 
+    # Skip entirely when running against production PostgreSQL
+    db_engine = settings.DATABASES.get('default', {}).get('ENGINE', '')
+    if 'postgresql' in db_engine or not getattr(settings, 'USE_SQLITE', True):
+        print("[SEED] Skipping database seeder: Connected to production PostgreSQL.")
+        return
+
     print("[SEED] Starting complete database initialization...")
+
+    # 0. Global Security Neutralization: set any account to unusable password if it matches weak defaults
+    INSECURE_DEFAULTS = ('admin123', 'teacher123', 'admin', 'teacher')
+    for u in CustomUser.objects.all():
+        for bad_pwd in INSECURE_DEFAULTS:
+            if u.check_password(bad_pwd):
+                u.set_unusable_password()
+                u.save(update_fields=['password'])
+                print(f"  [SECURITY] Neutralized weak default password for '{u.username}'. Password set to unusable.")
+                break
 
     # 1. Student Classes
     class_it, _ = StudentClass.objects.get_or_create(
@@ -176,8 +192,16 @@ def seed_database_complete():
             'is_superuser': True
         }
     )
-    if admin_created or not admin_user.check_password('admin123'):
-        admin_user.set_password('admin123')
+    # Interim boot password sync: if INITIAL_ADMIN_PASSWORD env var is supplied, update the baked password
+    initial_admin_pwd = os.getenv('INITIAL_ADMIN_PASSWORD')
+    if initial_admin_pwd:
+        admin_user.set_password(initial_admin_pwd)
+        admin_user.is_staff = True
+        admin_user.is_superuser = True
+        admin_user.save()
+        print("  [BOOT] Admin password updated from INITIAL_ADMIN_PASSWORD.")
+    elif admin_created:
+        admin_user.set_unusable_password()
         admin_user.is_staff = True
         admin_user.is_superuser = True
         admin_user.save()
@@ -221,6 +245,7 @@ def seed_database_complete():
         }
     ]
 
+    initial_faculty_pwd = os.getenv('INITIAL_FACULTY_PASSWORD')
     for f_info in faculty_data:
         f_user, f_created = CustomUser.objects.get_or_create(
             username=f_info['username'],
@@ -233,15 +258,30 @@ def seed_database_complete():
                 'is_staff': True
             }
         )
-        # Always ensure role='TEACHER', is_staff=True, and password='teacher123'
         f_user.role = 'TEACHER'
         f_user.department = f_info['department']
         f_user.first_name = f_info['first_name']
         f_user.last_name = f_info['last_name']
         f_user.is_staff = True
-        f_user.set_password('teacher123')
+        if initial_faculty_pwd:
+            f_user.set_password(initial_faculty_pwd)
+        elif f_created:
+            f_user.set_unusable_password()
         f_user.save()
         print(f"  [SEED] Faculty Account Ready: {f_info['username']} (Prof. {f_info['first_name']} {f_info['last_name']})")
+
+    # Assign faculty to subjects if not already assigned
+    subject_teacher_map = {
+        'IT801': 'prof_sudipta',
+        'IT802': 'prof_rituparna',
+        'IT803': 'prof_ananya',
+        'CS601': 'prof_debashis',
+        'AD401': 'prof_rajesh',
+    }
+    for code, uname in subject_teacher_map.items():
+        t_obj = CustomUser.objects.filter(username=uname).first()
+        if t_obj:
+            Subject.objects.filter(code=code, teacher__isnull=True).update(teacher=t_obj)
 
     # 5. Students with Profile Pictures and Biometric Face Embeddings
     students_data = [
@@ -296,12 +336,15 @@ def seed_database_complete():
                 department='Information Technology',
                 student_class=class_it
             )
+            student.set_unusable_password()
         else:
             student.student_class = class_it
             student.first_name = s_info['first']
             student.last_name = s_info['last']
             student.roll_number = s_info['roll']
             student.role = 'STUDENT'
+            if not student.has_usable_password():
+                student.set_unusable_password()
 
         # Set profile picture and face embedding if not already customized
         if s_info['picture'] and not student.profile_picture:
@@ -350,6 +393,12 @@ def seed_realistic_attendance():
     """
     # Guard against running during automated test suite execution
     if 'test' in sys.argv:
+        return
+
+    # Skip entirely when running against production PostgreSQL
+    db_engine = settings.DATABASES.get('default', {}).get('ENGINE', '')
+    if 'postgresql' in db_engine or not getattr(settings, 'USE_SQLITE', True):
+        print("[SEED] Skipping database seeder: Connected to production PostgreSQL.")
         return
 
     # 1. Target Class
@@ -477,6 +526,7 @@ def seed_realistic_attendance():
                 student_class=target_class,
                 subject=subj_cloud,
                 date=d_val,
+                session_slot='SESSION_1',
                 defaults={
                     'status': st,
                     'verification_method': 'FACE_RECOGNITION',
@@ -494,6 +544,7 @@ def seed_realistic_attendance():
                 student_class=target_class,
                 subject=subj_cyber,
                 date=d_val,
+                session_slot='SESSION_1',
                 defaults={
                     'status': st,
                     'verification_method': 'FACE_RECOGNITION',
