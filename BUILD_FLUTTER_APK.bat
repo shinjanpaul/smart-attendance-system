@@ -23,7 +23,7 @@ set "GRADLE_OPTS=-Djdk.tls.disabledAlgorithms=TLSv1.3 -Djdk.tls.client.protocols
 set "PATH=%ANDROID_HOME%\platform-tools;%ANDROID_HOME%\cmdline-tools\latest\bin;%PATH%"
 
 :: Configure Flutter SDK path
-call flutter config --android-sdk "C:\Users\USER\AppData\Local\Android\Sdk" >nul 2>&1
+call flutter --no-version-check --suppress-analytics config --android-sdk "C:\Users\USER\AppData\Local\Android\Sdk" >nul 2>&1
 
 echo ======================================================================
 echo   VeriFace AI - Building Native Android APK (.apk installer)
@@ -59,7 +59,7 @@ echo [3/3] Compiling your Flutter Dart code, widgets and Supabase integration...
 echo       (First build takes ~2-3 minutes to compile Gradle and download plugins)
 echo.
 
-call flutter build apk --release --android-skip-build-dependency-validation
+call flutter --no-version-check --suppress-analytics build apk --release --android-skip-build-dependency-validation
 
 if %errorlevel% equ 0 (
     echo.

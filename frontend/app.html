@@ -667,6 +667,91 @@
       </select>
     </div>
 
+    <!-- Two Attendance Scan Options: Standard Batch Photos vs 1-by-1 Live Walk-Up Kiosk -->
+    <div class="p-3 rounded-2xl bg-surface-container-lowest shadow-sm border border-outline-variant/30 space-y-2.5">
+      <div class="flex items-center justify-between text-[11px]">
+        <span class="font-bold text-on-surface flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-primary text-[16px]">tune</span>
+          <span>Choose Attendance Mode</span>
+        </span>
+        <span class="text-secondary font-medium">Both modes available</span>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <button type="button" id="btn-mode-batch-scan" onclick="cancelWalkUpKiosk()" class="py-2.5 px-2.5 rounded-xl bg-primary/10 border border-primary/40 text-primary font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all">
+          <span class="material-symbols-outlined text-[17px]">collections</span>
+          <span>Batch Photos / Files</span>
+        </button>
+        <button type="button" id="btn-mode-kiosk-scan" onclick="promptWalkUpKiosk()" class="py-2.5 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all">
+          <span class="material-symbols-outlined text-[17px]">sensors</span>
+          <span>1-by-1 Walk-Up Camera</span>
+        </button>
+      </div>
+
+      <!-- Teacher Agreement Prompt before activating Continuous Walk-Up Kiosk -->
+      <div id="kiosk-consent-panel" class="hidden p-3 rounded-xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-2 text-xs animate-fadeIn">
+        <div class="font-bold text-indigo-950 dark:text-indigo-100 flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-indigo-600 text-[18px]">fact_check</span>
+          <span>Enable 1-by-1 Walk-Up Attendance Camera?</span>
+        </div>
+        <p class="text-[11px] text-secondary leading-snug">
+          The camera will stay active continuously so students can walk up individually one by one to check in automatically. All standard upload, camera-snap, and AI batch tools below remain available.
+        </p>
+        <div class="flex gap-2">
+          <button type="button" onclick="cancelWalkUpKiosk()" class="flex-1 py-2 rounded-lg bg-surface-container text-on-surface font-bold text-[11px]">No, Keep Standard</button>
+          <button type="button" onclick="agreeAndStartWalkUpKiosk()" class="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shadow-sm">Yes, Agree &amp; Start</button>
+        </div>
+      </div>
+
+      <!-- Live 1-by-1 Walk-Up Kiosk Panel -->
+      <div id="kiosk-live-panel" class="hidden p-3 rounded-xl bg-surface-container-low border border-indigo-300 dark:border-indigo-700 space-y-2.5">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-bold text-on-surface flex items-center gap-1.5">
+            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
+            <span>Walk-Up 1-by-1 Live Scan</span>
+            <span id="kiosk-checked-count" class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">0 Present</span>
+          </span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="switchKioskCamera()" class="px-2 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant/30 text-primary font-semibold text-[10px] flex items-center gap-1">
+              <span class="material-symbols-outlined text-[14px]">cameraswitch</span>
+              <span id="kiosk-cam-facing-label">Front Camera</span>
+            </button>
+            <button type="button" onclick="stopWalkUpKiosk(false)" class="px-2 py-1 rounded-lg text-error font-bold text-[11px]">Stop</button>
+          </div>
+        </div>
+
+        <div class="relative w-full h-56 rounded-xl overflow-hidden bg-black flex items-center justify-center shadow-inner">
+          <video id="kiosk-video" autoplay playsinline class="w-full h-full object-cover"></video>
+          <div id="kiosk-flash-overlay" class="absolute inset-0 bg-emerald-400 opacity-0 pointer-events-none transition-opacity duration-200 z-20"></div>
+          <div id="kiosk-status-banner" class="absolute bottom-2.5 left-1/2 -translate-x-1/2 max-w-[92%] px-3 py-1.5 rounded-full bg-black/80 backdrop-blur-md text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-lg border border-white/20 z-20 text-center">
+            <span class="material-symbols-outlined text-indigo-300 text-[15px]">face_retouching_natural</span>
+            <span id="kiosk-status-text">Ready — Student can walk up to camera</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-[11px]">
+          <button type="button" id="btn-kiosk-pause" onclick="toggleKioskPause()" class="py-2 px-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/40 font-bold text-on-surface flex items-center justify-center gap-1">
+            <span class="material-symbols-outlined text-[15px]">pause_circle</span>
+            <span id="btn-kiosk-pause-label">Pause Auto-Scan</span>
+          </button>
+          <button type="button" onclick="scanKioskFrameOnce(true)" class="py-2 px-2.5 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1 shadow-sm active:scale-95 transition-all">
+            <span class="material-symbols-outlined text-[15px]">center_focus_strong</span>
+            <span>Scan Face Now</span>
+          </button>
+        </div>
+
+        <button type="button" onclick="finishWalkUpKiosk()" class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all">
+          <span class="material-symbols-outlined text-[17px]">done_all</span>
+          <span>Finish Walk-Up &amp; Review Class Roster</span>
+        </button>
+
+        <!-- Checked-in students live list -->
+        <div id="kiosk-checked-list-box" class="hidden pt-1 space-y-1.5">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-secondary">Students Checked In (1-by-1)</div>
+          <div id="kiosk-checked-list" class="max-h-36 overflow-y-auto space-y-1.5"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- Hidden Real File Input (Supports Multi-File Selection) -->
     <input type="file" id="classroom-file-input" multiple accept="image/*" class="hidden" onchange="handleClassroomFiles(this.files)" />
 
@@ -3316,6 +3401,9 @@
       }
 
       activeTab = tab;
+      if (tab !== 'take-attendance' && typeof stopWalkUpKiosk === 'function') {
+        stopWalkUpKiosk(true);
+      }
 
       let targetId = tab;
       if (tab === 'dashboard') {
@@ -3675,6 +3763,317 @@
       if (staged && !staged.classList.contains('hidden')) {
         staged.scrollIntoView({ behavior: 'smooth' });
       }
+    }
+
+    // --- 1-by-1 Walk-Up Kiosk Continuous Attendance Mode ---
+    let kioskStream = null;
+    let kioskFacingMode = 'user';
+    let kioskScanTimer = null;
+    let kioskScanPaused = false;
+    let kioskRequestInFlight = false;
+    let kioskCheckedInMap = new Map();
+
+    function _playCheckInBeep() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(880, ctx.currentTime);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.18);
+      } catch (e) {}
+    }
+
+    function promptWalkUpKiosk() {
+      const consent = document.getElementById('kiosk-consent-panel');
+      const live = document.getElementById('kiosk-live-panel');
+      if (live && !live.classList.contains('hidden')) return;
+      if (consent) consent.classList.remove('hidden');
+    }
+
+    function cancelWalkUpKiosk() {
+      const consent = document.getElementById('kiosk-consent-panel');
+      if (consent) consent.classList.add('hidden');
+      stopWalkUpKiosk(false);
+    }
+
+    async function agreeAndStartWalkUpKiosk() {
+      const consent = document.getElementById('kiosk-consent-panel');
+      const live = document.getElementById('kiosk-live-panel');
+      if (consent) consent.classList.add('hidden');
+      if (live) live.classList.remove('hidden');
+
+      kioskCheckedInMap = new Map();
+      kioskScanPaused = false;
+      renderKioskCheckedList();
+      updateKioskUI();
+      await startKioskCameraStream();
+
+      if (kioskScanTimer) clearInterval(kioskScanTimer);
+      kioskScanTimer = setInterval(() => {
+        if (!kioskScanPaused && kioskStream && !kioskRequestInFlight) {
+          scanKioskFrameOnce(false);
+        }
+      }, 2200);
+    }
+
+    function updateKioskUI() {
+      const facingLbl = document.getElementById('kiosk-cam-facing-label');
+      if (facingLbl) {
+        facingLbl.textContent = kioskFacingMode === 'user' ? 'Front Camera' : 'Back Camera';
+      }
+      const pauseLbl = document.getElementById('btn-kiosk-pause-label');
+      if (pauseLbl) {
+        pauseLbl.textContent = kioskScanPaused ? 'Resume Auto-Scan' : 'Pause Auto-Scan';
+      }
+      const cntBadge = document.getElementById('kiosk-checked-count');
+      if (cntBadge) {
+        cntBadge.textContent = `${kioskCheckedInMap.size} Present`;
+      }
+    }
+
+    async function startKioskCameraStream() {
+      const video = document.getElementById('kiosk-video');
+      try {
+        if (kioskStream) {
+          kioskStream.getTracks().forEach(t => t.stop());
+          kioskStream = null;
+        }
+        kioskStream = await _openCameraMediaStream(kioskFacingMode);
+        if (video) {
+          video.srcObject = kioskStream;
+          try { await video.play(); } catch (e) {}
+        }
+        setKioskStatus('Ready — Student can walk up to camera');
+      } catch (err) {
+        setKioskStatus('Camera unavailable — batch features below still work');
+        alert('Unable to access device camera for Walk-Up mode: ' + err.message + '\nYou can still upload photos or capture below.');
+        stopWalkUpKiosk(false);
+      }
+    }
+
+    function stopWalkUpKiosk(silent = false) {
+      if (kioskScanTimer) {
+        clearInterval(kioskScanTimer);
+        kioskScanTimer = null;
+      }
+      if (kioskStream) {
+        kioskStream.getTracks().forEach(t => t.stop());
+        kioskStream = null;
+      }
+      const video = document.getElementById('kiosk-video');
+      if (video) video.srcObject = null;
+      const live = document.getElementById('kiosk-live-panel');
+      if (live && !silent) live.classList.add('hidden');
+      if (live && silent) live.classList.add('hidden');
+      kioskRequestInFlight = false;
+    }
+
+    async function switchKioskCamera() {
+      kioskFacingMode = (kioskFacingMode === 'user') ? 'environment' : 'user';
+      updateKioskUI();
+      if (kioskStream) {
+        await startKioskCameraStream();
+      }
+    }
+
+    function toggleKioskPause() {
+      kioskScanPaused = !kioskScanPaused;
+      updateKioskUI();
+      setKioskStatus(kioskScanPaused ? 'Auto-scan paused — tap Scan Face Now or Resume' : 'Ready — Student can walk up to camera');
+    }
+
+    function setKioskStatus(text) {
+      const txt = document.getElementById('kiosk-status-text');
+      if (txt) txt.textContent = text;
+    }
+
+    function renderKioskCheckedList() {
+      const box = document.getElementById('kiosk-checked-list-box');
+      const list = document.getElementById('kiosk-checked-list');
+      updateKioskUI();
+      if (!box || !list) return;
+      if (kioskCheckedInMap.size === 0) {
+        box.classList.add('hidden');
+        list.innerHTML = '';
+        return;
+      }
+      box.classList.remove('hidden');
+      const rows = Array.from(kioskCheckedInMap.values()).reverse();
+      list.innerHTML = rows.map(st => `
+        <div class="p-2 rounded-xl bg-surface-container-lowest border border-emerald-200 dark:border-emerald-800 flex items-center justify-between text-xs">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-7 h-7 rounded-full bg-emerald-100 text-emerald-700 font-bold flex items-center justify-center shrink-0">✓</span>
+            <div class="min-w-0">
+              <div class="font-bold text-on-surface truncate">${st.name}</div>
+              <div class="text-[10px] text-secondary">${st.roll_number || st.username} • ${st.time}</div>
+            </div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px] shrink-0">${Math.round((st.confidence || 0.9) * 100)}%</span>
+        </div>
+      `).join('');
+    }
+
+    async function scanKioskFrameOnce(isManual = false) {
+      if (kioskRequestInFlight && !isManual) return;
+      const video = document.getElementById('kiosk-video');
+      if (!video || !kioskStream || video.readyState < 2 || !video.videoWidth) return;
+
+      kioskRequestInFlight = true;
+      if (isManual) setKioskStatus('Analyzing face...');
+
+      try {
+        const maxDim = 640;
+        let w = video.videoWidth;
+        let h = video.videoHeight;
+        if (w > maxDim || h > maxDim) {
+          if (w > h) {
+            h = Math.round((h * maxDim) / w);
+            w = maxDim;
+          } else {
+            w = Math.round((w * maxDim) / h);
+            h = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+        if (!blob) return;
+
+        const sessionSlot = document.getElementById('scan-session-slot')?.value || 'SESSION_1';
+        const formData = new FormData();
+        formData.append('class_id', state.selectedClassId || 1);
+        if (state.selectedSubjectId) formData.append('subject_id', state.selectedSubjectId);
+        formData.append('session_slot', sessionSlot);
+        formData.append('photo', new File([blob], `kiosk_${Date.now()}.jpg`, { type: 'image/jpeg' }));
+
+        const res = await authFetch(`${API_BASE}/attendance/kiosk-check-in/`, {
+          method: 'POST',
+          body: formData
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          setKioskStatus(err.error || 'Check-in request paused');
+          return;
+        }
+        const data = await res.json();
+        if (data.matched && data.matches && data.matches.length > 0) {
+          const m = data.matches[0];
+          const isNewLocal = !kioskCheckedInMap.has(m.student_id);
+          kioskCheckedInMap.set(m.student_id, {
+            id: m.student_id,
+            name: m.name,
+            username: m.username,
+            roll_number: m.roll_number,
+            confidence: m.confidence,
+            distance: m.distance,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          });
+          renderKioskCheckedList();
+
+          if (isNewLocal) {
+            const flash = document.getElementById('kiosk-flash-overlay');
+            if (flash) {
+              flash.style.opacity = '0.45';
+              setTimeout(() => { flash.style.opacity = '0'; }, 220);
+            }
+            _playCheckInBeep();
+            setKioskStatus(`✅ ${m.name} (${m.roll_number || m.username}) — Present!`);
+          } else {
+            setKioskStatus(`✓ ${m.name} already checked in — Next student!`);
+          }
+        } else if (data.faces_detected > 0) {
+          setKioskStatus(data.closest_hint
+            ? `Unrecognized (Closest: ${data.closest_hint}) — hold steady`
+            : 'Face not matched — look clearly at camera');
+        } else {
+          setKioskStatus('Ready — Next student step in front of camera');
+        }
+      } catch (err) {
+        console.warn('Kiosk scan note:', err);
+        setKioskStatus('Network waiting — retrying automatically...');
+      } finally {
+        kioskRequestInFlight = false;
+      }
+    }
+
+    function finishWalkUpKiosk() {
+      stopWalkUpKiosk(false);
+      const classStudents = (state.students || []).filter(s => {
+        if (!state.selectedClassId) return true;
+        const scId = s.student_class_id || (s.student_class && s.student_class.id) || s.student_class;
+        return !scId || String(scId) === String(state.selectedClassId);
+      });
+
+      const presentStudents = [];
+      const absentStudents = [];
+      const matchDetails = [];
+
+      classStudents.forEach(s => {
+        const matched = kioskCheckedInMap.get(s.id);
+        const fullName = `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.username;
+        if (matched) {
+          presentStudents.push({
+            id: s.id,
+            name: fullName,
+            username: s.username,
+            roll_number: s.roll_number,
+            confidence: matched.confidence
+          });
+          matchDetails.push({
+            student_id: s.id,
+            student_name: fullName,
+            distance: matched.distance,
+            confidence: matched.confidence
+          });
+        } else {
+          absentStudents.push({
+            id: s.id,
+            name: fullName,
+            username: s.username,
+            roll_number: s.roll_number
+          });
+        }
+      });
+
+      kioskCheckedInMap.forEach((m, sid) => {
+        if (!presentStudents.some(p => p.id === sid)) {
+          presentStudents.push({
+            id: sid,
+            name: m.name,
+            username: m.username,
+            roll_number: m.roll_number,
+            confidence: m.confidence
+          });
+        }
+      });
+
+      const sessionSlot = document.getElementById('scan-session-slot')?.value || 'SESSION_1';
+      const draft = {
+        class_id: state.selectedClassId || 1,
+        subject_id: state.selectedSubjectId || null,
+        session_slot: sessionSlot,
+        date: new Date().toISOString().slice(0, 10),
+        total_photos_processed: presentStudents.length,
+        total_faces_detected: presentStudents.length,
+        present_count: presentStudents.length,
+        absent_count: absentStudents.length,
+        present_students: presentStudents,
+        absent_students: absentStudents,
+        match_details: matchDetails
+      };
+      renderReviewScreen(draft);
+      navigateTo('attendance-review');
     }
 
     async function preprocessImageFile(file) {

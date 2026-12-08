@@ -468,6 +468,74 @@ class AttendanceAPITestCase(TestCase):
         self.assertEqual(r_blank.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(CustomUser.objects.filter(username='faceless_stu').exists())
 
+    def test_22_kiosk_1by1_check_in_and_deduplication(self):
+        from pathlib import Path
+        ayush_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'Ayush.jpeg'
+        if not ayush_path.exists():
+            self.skipTest("Sample real face image Ayush.jpeg not found.")
+        raw_bytes = ayush_path.read_bytes()
+
+        # Enroll student1 with real face Ayush.jpeg
+        from .ai_engine import decode_image_with_exif, generate_image_encodings
+        img = decode_image_with_exif(raw_bytes)
+        encs = generate_image_encodings(img)
+        if not encs:
+            self.skipTest("No face detected in Ayush.jpeg.")
+        self.student1.face_embedding = [encs[0][1]]
+        self.student1.save(update_fields=['face_embedding'])
+
+        # 1. Student cannot call kiosk-check-in (403)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.student_token.key}')
+        r_stu_denied = self.client.post('/api/attendance/kiosk-check-in/', {
+            'class_id': self.class_csea.id,
+            'subject_id': self.subject.id,
+            'session_slot': 'SESSION_2',
+            'photo': SimpleUploadedFile('kiosk.jpg', raw_bytes, content_type='image/jpeg'),
+        })
+        self.assertEqual(r_stu_denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Assigned teacher checks in student via 1-by-1 kiosk frame
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+        r1 = self.client.post('/api/attendance/kiosk-check-in/', {
+            'class_id': self.class_csea.id,
+            'subject_id': self.subject.id,
+            'session_slot': 'SESSION_2',
+            'photo': SimpleUploadedFile('kiosk1.jpg', raw_bytes, content_type='image/jpeg'),
+        })
+        self.assertEqual(r1.status_code, status.HTTP_200_OK)
+        self.assertTrue(r1.data['matched'])
+        self.assertFalse(r1.data['matches'][0]['already_marked'])
+        self.assertEqual(r1.data['matches'][0]['student_id'], self.student1.id)
+
+        # 3. Same student walks past again -> already_marked=True and still 1 DB row
+        r2 = self.client.post('/api/attendance/kiosk-check-in/', {
+            'class_id': self.class_csea.id,
+            'subject_id': self.subject.id,
+            'session_slot': 'SESSION_2',
+            'photo': SimpleUploadedFile('kiosk2.jpg', raw_bytes, content_type='image/jpeg'),
+        })
+        self.assertEqual(r2.status_code, status.HTTP_200_OK)
+        self.assertTrue(r2.data['matched'])
+        self.assertTrue(r2.data['matches'][0]['already_marked'])
+        self.assertEqual(
+            AttendanceLog.objects.filter(
+                student=self.student1, subject=self.subject, session_slot='SESSION_2'
+            ).count(),
+            1,
+        )
+
+        # 4. Wrong class scope does NOT match student1 from class_csea
+        self.student_other.face_embedding = None
+        self.student_other.save(update_fields=['face_embedding'])
+        r_wrong_cls = self.client.post('/api/attendance/kiosk-check-in/', {
+            'class_id': self.class_it3.id,
+            'subject_id': self.subject.id,
+            'session_slot': 'SESSION_2',
+            'photo': SimpleUploadedFile('kiosk3.jpg', raw_bytes, content_type='image/jpeg'),
+        })
+        self.assertEqual(r_wrong_cls.status_code, status.HTTP_200_OK)
+        self.assertFalse(r_wrong_cls.data['matched'])
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer

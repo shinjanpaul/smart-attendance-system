@@ -450,7 +450,7 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
     serializer_class = AttendanceLogSerializer
 
     def get_permissions(self):
-        if self.action in ('process_photos', 'confirm_attendance', 'create', 'update', 'partial_update', 'destroy'):
+        if self.action in ('process_photos', 'kiosk_check_in', 'confirm_attendance', 'create', 'update', 'partial_update', 'destroy'):
             return [IsTeacherOrAdmin()]
         return [permissions.IsAuthenticated()]
 
@@ -465,44 +465,136 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
             return qs.filter(subject__teacher=user)
         return qs.filter(student=user)
 
+    @staticmethod
+    def _parse_optional_int(raw_val):
+        if raw_val and str(raw_val).lower() not in ('undefined', 'null', '', 'none'):
+            try:
+                return int(raw_val)
+            except (ValueError, TypeError):
+                return None
+        return None
+
+    def _resolve_attendance_scope(self, request):
+        """
+        Validates session_slot, parses class_id & subject_id, and enforces Subject.teacher RBAC.
+        Returns (clean_class_id, clean_subject_id, session_slot, error_response).
+        """
+        session_slot = (request.data.get('session_slot') or '').strip()
+        if not session_slot:
+            return None, None, '', Response(
+                {'error': 'session_slot is required (e.g. SESSION_1, SESSION_2).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        clean_class_id = self._parse_optional_int(request.data.get('class_id'))
+        clean_subject_id = self._parse_optional_int(request.data.get('subject_id'))
+
+        if clean_subject_id and not is_admin_user(request.user):
+            subj = Subject.objects.filter(id=clean_subject_id).first()
+            if subj and subj.teacher_id and subj.teacher_id != request.user.id:
+                return None, None, session_slot, Response(
+                    {'error': 'You are not assigned to teach this subject.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        return clean_class_id, clean_subject_id, session_slot, None
+
+    @action(detail=False, methods=['post'], url_path='kiosk-check-in')
+    def kiosk_check_in(self, request):
+        """
+        Lightweight single-frame 1-by-1 walk-up attendance check-in.
+        Detects face(s) in the live camera frame, matches strictly within the selected class,
+        upserts PRESENT AttendanceLog for the active session_slot, and returns immediate feedback.
+        """
+        from .ai_engine import decode_image_with_exif, generate_image_encodings, match_face_to_students
+
+        clean_class_id, clean_subject_id, session_slot, err_resp = self._resolve_attendance_scope(request)
+        if err_resp is not None:
+            return err_resp
+
+        photo = request.FILES.get('photo') or (request.FILES.getlist('photos')[0] if request.FILES.getlist('photos') else None)
+        if not photo:
+            return Response({'error': 'A camera frame image is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        students_qs = CustomUser.objects.filter(role='STUDENT')
+        match_candidates = list(students_qs.filter(student_class_id=clean_class_id) if clean_class_id else students_qs)
+
+        img = decode_image_with_exif(photo.read(), max_dim=800)
+        if img is None:
+            return Response({'matched': False, 'faces_detected': 0, 'matches': [], 'message': 'Invalid image frame.'}, status=status.HTTP_200_OK)
+
+        encs = generate_image_encodings(img)
+        if not encs:
+            return Response({
+                'matched': False,
+                'faces_detected': 0,
+                'matches': [],
+                'message': 'No face in frame yet — ready for next student.',
+            }, status=status.HTTP_200_OK)
+
+        today = timezone.now().date()
+        matches = []
+        seen_ids = set()
+        closest_hint = None
+
+        for bbox, vec in encs:
+            best_stu, dist, conf, closest_stu, _ = match_face_to_students(vec, match_candidates)
+            if best_stu and best_stu.id not in seen_ids:
+                seen_ids.add(best_stu.id)
+                eff_class_id = clean_class_id or best_stu.student_class_id or 1
+                filter_kwargs = {
+                    'student_id': best_stu.id,
+                    'student_class_id': eff_class_id,
+                    'subject_id': clean_subject_id,
+                    'date': today,
+                    'session_slot': session_slot,
+                }
+                existing_log = AttendanceLog.objects.filter(**filter_kwargs).first()
+                already_marked = bool(existing_log and existing_log.status == 'PRESENT')
+                if existing_log:
+                    existing_log.status = 'PRESENT'
+                    existing_log.verification_method = 'FACE_RECOGNITION'
+                    existing_log.confidence_score = max(float(existing_log.confidence_score or 0.0), float(conf))
+                    existing_log.save(update_fields=['status', 'verification_method', 'confidence_score'])
+                else:
+                    AttendanceLog.objects.create(
+                        student=best_stu,
+                        student_class_id=eff_class_id,
+                        subject_id=clean_subject_id,
+                        session_slot=session_slot,
+                        date=today,
+                        status='PRESENT',
+                        verification_method='FACE_RECOGNITION',
+                        confidence_score=float(conf),
+                    )
+                full_name = best_stu.get_full_name() or best_stu.username
+                matches.append({
+                    'student_id': best_stu.id,
+                    'username': best_stu.username,
+                    'name': full_name,
+                    'roll_number': best_stu.roll_number or '',
+                    'confidence': round(float(conf), 4),
+                    'distance': dist,
+                    'already_marked': already_marked,
+                })
+            elif closest_stu and not closest_hint:
+                closest_hint = closest_stu.get_full_name() or closest_stu.username
+
+        return Response({
+            'matched': len(matches) > 0,
+            'faces_detected': len(encs),
+            'matches': matches,
+            'closest_hint': closest_hint,
+            'session_slot': session_slot,
+            'date': str(today),
+        }, status=status.HTTP_200_OK)
+
     @action(detail=False, methods=['post'], url_path='process-photos')
     def process_photos(self, request):
         try:
-            class_id = request.data.get('class_id')
-            subject_id = request.data.get('subject_id')
-            session_slot = (request.data.get('session_slot') or '').strip()
             photos = request.FILES.getlist('photos')
-
-            if not session_slot:
-                return Response(
-                    {'error': 'session_slot is required (e.g. SESSION_1, SESSION_2).'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            # Clean class_id safely
-            clean_class_id = None
-            if class_id and str(class_id).lower() not in ('undefined', 'null', '', 'none'):
-                try:
-                    clean_class_id = int(class_id)
-                except (ValueError, TypeError):
-                    clean_class_id = None
-
-            # Clean subject_id safely
-            clean_subject_id = None
-            if subject_id and str(subject_id).lower() not in ('undefined', 'null', '', 'none'):
-                try:
-                    clean_subject_id = int(subject_id)
-                except (ValueError, TypeError):
-                    clean_subject_id = None
-
-            # Enforce teacher subject ownership if teacher is assigned
-            if clean_subject_id and not is_admin_user(request.user):
-                subj = Subject.objects.filter(id=clean_subject_id).first()
-                if subj and subj.teacher_id and subj.teacher_id != request.user.id:
-                    return Response(
-                        {'error': 'You are not assigned to teach this subject.'},
-                        status=status.HTTP_403_FORBIDDEN,
-                    )
+            clean_class_id, clean_subject_id, session_slot, err_resp = self._resolve_attendance_scope(request)
+            if err_resp is not None:
+                return err_resp
 
             if not photos:
                 return Response({'error': 'At least one photo file is required for AI attendance scanning.'}, status=status.HTTP_400_BAD_REQUEST)

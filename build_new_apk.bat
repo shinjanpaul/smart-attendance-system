@@ -19,9 +19,9 @@ echo.
 echo [2/3] Building new release APK with Flutter...
 cd mobile_app
 if exist "C:\src\flutter\bin\flutter.bat" (
-    call "C:\src\flutter\bin\flutter.bat" build apk --release
+    call "C:\src\flutter\bin\flutter.bat" --no-version-check --suppress-analytics build apk --release --android-skip-build-dependency-validation
 ) else (
-    call flutter build apk --release
+    call flutter --no-version-check --suppress-analytics build apk --release --android-skip-build-dependency-validation
 )
 cd ..
 
