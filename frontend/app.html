@@ -1155,24 +1155,79 @@
         </div>
 
         <!-- Biometric Face Enrollment Section -->
-        <div class="p-3.5 rounded-2xl bg-primary-fixed/20 border-2 border-dashed border-primary/40 space-y-2">
+        <div class="p-3.5 rounded-2xl bg-primary-fixed/20 border-2 border-dashed border-primary/40 space-y-2.5">
           <div class="flex items-center justify-between">
             <span class="font-bold text-on-surface flex items-center gap-1.5">
               <span class="material-symbols-outlined text-primary text-[18px]">face</span>
-              <span>128-D Biometric Face Photos (1–5 Photos)</span>
+              <span>128-D Biometric Face Capture</span>
             </span>
-            <span id="student-form-photos-count" class="text-[10px] text-primary font-bold">0 staged</span>
+            <span id="student-form-photos-count" class="text-[10px] text-primary font-bold">0 photo(s) staged</span>
           </div>
-          <p class="text-[10px] text-secondary leading-snug">
-            Upload 1 to 5 face photos from different angles. VeriFace AI crops faces, extracts 128-D facial landmarks with dlib ResNet, and calculates the centroid vector.
-          </p>
 
-          <input type="file" id="student-form-file-input" multiple accept="image/*" class="hidden" onchange="handleStudentFormPhotos(this.files)" />
+          <!-- Source Choice: Phone Storage Upload (1-5) OR Live Camera Snaps (Max 3) -->
+          <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-container border border-outline-variant/30">
+            <button type="button" id="student-mode-btn-upload" onclick="setStudentPhotoMode('upload')" class="py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 bg-primary text-white shadow-sm transition-all">
+              <span class="material-symbols-outlined text-[15px]">photo_library</span>
+              <span>Phone Storage (1–5)</span>
+            </button>
+            <button type="button" id="student-mode-btn-camera" onclick="setStudentPhotoMode('camera')" class="py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 text-secondary hover:text-on-surface transition-all">
+              <span class="material-symbols-outlined text-[15px]">photo_camera</span>
+              <span>Live Face Snaps (Max 3)</span>
+            </button>
+          </div>
 
-          <button type="button" onclick="document.getElementById('student-form-file-input').click()" class="w-full py-2.5 px-3 rounded-xl bg-surface-container-lowest hover:bg-surface-container border border-primary/40 text-primary font-bold flex items-center justify-center gap-1.5 transition-all">
-            <span class="material-symbols-outlined text-[16px]">add_photo_alternate</span>
-            <span>Select Student Face Photos</span>
-          </button>
+          <!-- Option 1: Upload Existing Photos from Phone/Device Storage -->
+          <div id="student-upload-panel" class="space-y-2">
+            <p class="text-[10px] text-secondary leading-snug">
+              Select 1 to 5 clear face photos saved on your phone/device. VeriFace AI extracts 128-D landmarks and builds the centroid embedding.
+            </p>
+            <input type="file" id="student-form-file-input" multiple accept="image/*" class="hidden" onchange="handleStudentFormPhotos(this.files)" />
+            <button type="button" onclick="document.getElementById('student-form-file-input').click()" class="w-full py-2.5 px-3 rounded-xl bg-surface-container-lowest hover:bg-surface-container border border-primary/40 text-primary font-bold flex items-center justify-center gap-1.5 transition-all">
+              <span class="material-symbols-outlined text-[16px]">add_photo_alternate</span>
+              <span>Select Photos from Storage</span>
+            </button>
+          </div>
+
+          <!-- Option 2: Live Camera Face Snap Mode (Strictly Max 3 Photos) -->
+          <div id="student-camera-panel" class="hidden space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-bold text-on-surface flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
+                <span>Live Face Camera</span>
+                <span id="student-cam-snap-badge" class="px-2 py-0.5 rounded-full bg-primary text-white text-[10px] font-bold">0 / 3</span>
+              </span>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="switchStudentCamera()" class="px-2 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant/30 text-primary font-semibold text-[10px] flex items-center gap-1">
+                  <span class="material-symbols-outlined text-[14px]">cameraswitch</span>
+                  <span id="student-cam-facing-label">Front Camera</span>
+                </button>
+                <button type="button" onclick="stopStudentCameraStream()" class="px-1.5 py-1 rounded-lg text-secondary hover:text-on-surface text-[11px] font-semibold">✕</button>
+              </div>
+            </div>
+
+            <div id="student-camera-box" class="relative w-full h-44 rounded-xl overflow-hidden bg-black flex items-center justify-center shadow-inner">
+              <video id="student-webcam-video" autoplay playsinline class="w-full h-full object-cover"></video>
+              <div id="student-webcam-flash" class="absolute inset-0 bg-white opacity-0 pointer-events-none transition-opacity duration-150 z-20"></div>
+              <div id="student-webcam-toast" class="absolute bottom-2 left-1/2 -translate-x-1/2 hidden px-2.5 py-1 bg-black/80 text-white text-[11px] font-semibold rounded-full flex items-center gap-1 z-20 pointer-events-none">
+                <span class="material-symbols-outlined text-emerald-400 text-[14px]">check_circle</span>
+                <span id="student-webcam-toast-text">Snap captured!</span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" id="btn-capture-student-snap" onclick="captureStudentFaceSnap()" class="py-2 px-2.5 rounded-xl bg-primary text-white font-bold text-[11px] flex items-center justify-center gap-1 shadow-md hover:bg-primary-container active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed">
+                <span class="material-symbols-outlined text-[16px]">photo_camera</span>
+                <span id="btn-capture-student-snap-label">Snap Face (0/3)</span>
+              </button>
+              <button type="button" onclick="startOrDoneStudentCamera()" class="py-2 px-2.5 rounded-xl bg-emerald-600 text-white font-bold text-[11px] flex items-center justify-center gap-1 shadow-md hover:bg-emerald-700 active:scale-95 transition-all">
+                <span class="material-symbols-outlined text-[16px]">videocam</span>
+                <span id="btn-student-cam-toggle-label">Done Snapping</span>
+              </button>
+            </div>
+            <p class="text-[10px] text-secondary leading-snug">
+              Camera mode allows up to <strong>3 live face snaps max</strong> (front, slight left, slight right). Remove a snap (✕) to retake it.
+            </p>
+          </div>
 
           <!-- Thumbnails preview container -->
           <div id="student-form-thumbnails" class="grid grid-cols-4 gap-2 pt-1 hidden">
@@ -3498,28 +3553,29 @@
       }
     }
 
+    async function _openCameraMediaStream(facingMode) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        });
+      } catch (e1) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: facingMode }
+          });
+        } catch (e2) {
+          return await navigator.mediaDevices.getUserMedia({ video: true });
+        }
+      }
+    }
+
     async function startWebcamStream() {
       const container = document.getElementById('webcam-container');
       const video = document.getElementById('webcam-video');
       const btnText = document.getElementById('webcam-btn-text');
 
       try {
-        // Try ideal resolution with current facingMode
-        try {
-          webcamStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }
-          });
-        } catch (e1) {
-          // Fallback to basic facingMode constraint
-          try {
-            webcamStream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: currentFacingMode }
-            });
-          } catch (e2) {
-            // Fallback to any generic video stream
-            webcamStream = await navigator.mediaDevices.getUserMedia({ video: true });
-          }
-        }
+        webcamStream = await _openCameraMediaStream(currentFacingMode);
 
         if (video) {
           video.srcObject = webcamStream;
@@ -4637,8 +4693,175 @@
     }
 
     // --- Student Modal & Multi-Photo Face Biometrics ---
+    const MAX_STUDENT_CAMERA_SNAPS = 3;
+    const MAX_STUDENT_UPLOAD_PHOTOS = 5;
+    let studentPhotoMode = 'upload';
+    let studentCameraStream = null;
+    let studentCamFacingMode = 'user';
+
+    function updateStudentCameraUI() {
+      const facingLabel = document.getElementById('student-cam-facing-label');
+      if (facingLabel) {
+        facingLabel.textContent = studentCamFacingMode === 'user' ? 'Front Camera' : 'Back Camera';
+      }
+      const toggleLabel = document.getElementById('btn-student-cam-toggle-label');
+      if (toggleLabel) {
+        toggleLabel.textContent = studentCameraStream ? 'Done Snapping' : 'Open Camera';
+      }
+      const snapBtn = document.getElementById('btn-capture-student-snap');
+      const snapLabel = document.getElementById('btn-capture-student-snap-label');
+      const snapBadge = document.getElementById('student-cam-snap-badge');
+      const cnt = stagedStudentPhotos.length;
+      if (snapBadge) snapBadge.textContent = `${cnt} / ${MAX_STUDENT_CAMERA_SNAPS}`;
+      if (snapLabel) {
+        snapLabel.textContent = cnt >= MAX_STUDENT_CAMERA_SNAPS
+          ? `Max ${MAX_STUDENT_CAMERA_SNAPS} Snaps Reached`
+          : `Snap Face (${cnt}/${MAX_STUDENT_CAMERA_SNAPS})`;
+      }
+      if (snapBtn) {
+        snapBtn.disabled = cnt >= MAX_STUDENT_CAMERA_SNAPS;
+      }
+    }
+
+    async function startStudentCameraStream() {
+      const video = document.getElementById('student-webcam-video');
+      const box = document.getElementById('student-camera-box');
+      try {
+        stopStudentCameraStream();
+        studentCameraStream = await _openCameraMediaStream(studentCamFacingMode);
+        if (video) {
+          video.srcObject = studentCameraStream;
+          try { await video.play(); } catch (e) {}
+        }
+        if (box) box.classList.remove('hidden');
+        updateStudentCameraUI();
+      } catch (err) {
+        alert('Unable to access device camera: ' + err.message + '\nPlease switch to "Phone Storage (1–5)" to upload existing photos.');
+      }
+    }
+
+    function stopStudentCameraStream() {
+      if (studentCameraStream) {
+        studentCameraStream.getTracks().forEach(t => t.stop());
+        studentCameraStream = null;
+      }
+      const video = document.getElementById('student-webcam-video');
+      if (video) video.srcObject = null;
+      const box = document.getElementById('student-camera-box');
+      if (box) box.classList.add('hidden');
+      updateStudentCameraUI();
+    }
+
+    function startOrDoneStudentCamera() {
+      if (studentCameraStream) {
+        stopStudentCameraStream();
+      } else {
+        startStudentCameraStream();
+      }
+    }
+
+    async function switchStudentCamera() {
+      studentCamFacingMode = (studentCamFacingMode === 'user') ? 'environment' : 'user';
+      updateStudentCameraUI();
+      if (studentCameraStream) {
+        await startStudentCameraStream();
+      }
+    }
+
+    async function captureStudentFaceSnap() {
+      if (stagedStudentPhotos.length >= MAX_STUDENT_CAMERA_SNAPS) {
+        alert(`Only ${MAX_STUDENT_CAMERA_SNAPS} live face snaps are allowed. Remove a snap (✕) if you want to retake one.`);
+        updateStudentCameraUI();
+        return;
+      }
+      const video = document.getElementById('student-webcam-video');
+      if (!studentCameraStream) {
+        await startStudentCameraStream();
+        return;
+      }
+      if (!video || video.readyState < 2 || !video.videoWidth) {
+        alert('Camera is starting — please wait a moment until the video feed appears, then tap Snap Face.');
+        return;
+      }
+      const maxDim = 800;
+      let w = video.videoWidth;
+      let h = video.videoHeight;
+      if (w > maxDim || h > maxDim) {
+        if (w > h) {
+          h = Math.round((h * maxDim) / w);
+          w = maxDim;
+        } else {
+          w = Math.round((w * maxDim) / h);
+          h = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+
+      const flash = document.getElementById('student-webcam-flash');
+      if (flash) {
+        flash.style.opacity = '0.85';
+        setTimeout(() => { flash.style.opacity = '0'; }, 150);
+      }
+
+      canvas.toBlob((blob) => {
+        if (!blob || stagedStudentPhotos.length >= MAX_STUDENT_CAMERA_SNAPS) return;
+        const snapNum = stagedStudentPhotos.length + 1;
+        const file = new File([blob], `face_snap_${snapNum}_${Date.now()}.jpg`, { type: 'image/jpeg' });
+        stagedStudentPhotos.push(file);
+        updateStudentFormPhotosPreview();
+
+        const toast = document.getElementById('student-webcam-toast');
+        const toastTxt = document.getElementById('student-webcam-toast-text');
+        if (toast && toastTxt) {
+          toastTxt.textContent = `Snap ${snapNum} of ${MAX_STUDENT_CAMERA_SNAPS} captured!`;
+          toast.classList.remove('hidden');
+          clearTimeout(window._studentSnapToastTimer);
+          window._studentSnapToastTimer = setTimeout(() => toast.classList.add('hidden'), 1800);
+        }
+        if (stagedStudentPhotos.length >= MAX_STUDENT_CAMERA_SNAPS) {
+          stopStudentCameraStream();
+        }
+      }, 'image/jpeg', 0.92);
+    }
+
+    function setStudentPhotoMode(mode) {
+      studentPhotoMode = (mode === 'camera') ? 'camera' : 'upload';
+      const btnUp = document.getElementById('student-mode-btn-upload');
+      const btnCam = document.getElementById('student-mode-btn-camera');
+      const panUp = document.getElementById('student-upload-panel');
+      const panCam = document.getElementById('student-camera-panel');
+
+      if (studentPhotoMode === 'camera') {
+        if (stagedStudentPhotos.length > MAX_STUDENT_CAMERA_SNAPS) {
+          stagedStudentPhotos = stagedStudentPhotos.slice(0, MAX_STUDENT_CAMERA_SNAPS);
+        }
+        if (btnUp) btnUp.className = 'py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 text-secondary hover:text-on-surface transition-all';
+        if (btnCam) btnCam.className = 'py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 bg-primary text-white shadow-sm transition-all';
+        if (panUp) panUp.classList.add('hidden');
+        if (panCam) panCam.classList.remove('hidden');
+        updateStudentFormPhotosPreview();
+        if (stagedStudentPhotos.length < MAX_STUDENT_CAMERA_SNAPS) {
+          startStudentCameraStream();
+        } else {
+          stopStudentCameraStream();
+        }
+      } else {
+        stopStudentCameraStream();
+        if (btnUp) btnUp.className = 'py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 bg-primary text-white shadow-sm transition-all';
+        if (btnCam) btnCam.className = 'py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 text-secondary hover:text-on-surface transition-all';
+        if (panUp) panUp.classList.remove('hidden');
+        if (panCam) panCam.classList.add('hidden');
+        updateStudentFormPhotosPreview();
+      }
+    }
+
     function openStudentModal(student = null) {
       stagedStudentPhotos = [];
+      stopStudentCameraStream();
+      setStudentPhotoMode('upload');
       const modal = document.getElementById('modal-student-form');
       const title = document.getElementById('modal-student-title');
       const idInput = document.getElementById('student-form-id');
@@ -4690,34 +4913,55 @@
     }
 
     function closeStudentModal() {
+      stopStudentCameraStream();
       const modal = document.getElementById('modal-student-form');
       if (modal) modal.classList.add('hidden');
       stagedStudentPhotos = [];
+      const fileInp = document.getElementById('student-form-file-input');
+      if (fileInp) fileInp.value = '';
       updateStudentFormPhotosPreview();
     }
 
     async function handleStudentFormPhotos(files) {
       if (!files || !files.length) return;
+      const maxAllowed = studentPhotoMode === 'camera' ? MAX_STUDENT_CAMERA_SNAPS : MAX_STUDENT_UPLOAD_PHOTOS;
+      const remaining = maxAllowed - stagedStudentPhotos.length;
+      if (remaining <= 0) {
+        alert(`Maximum ${maxAllowed} photos already staged. Remove one (✕) first.`);
+        return;
+      }
+      const chosen = Array.from(files).slice(0, remaining);
+      if (files.length > remaining) {
+        alert(`Only ${remaining} more photo(s) can be added (max ${maxAllowed}).`);
+      }
       const countElem = document.getElementById('student-form-photos-count');
       if (countElem) countElem.textContent = 'Optimizing photos...';
-      for (const rawFile of Array.from(files)) {
+      for (const rawFile of chosen) {
         const cleanFile = await preprocessImageFile(rawFile);
         stagedStudentPhotos.push(cleanFile);
       }
+      const fileInp = document.getElementById('student-form-file-input');
+      if (fileInp) fileInp.value = '';
       updateStudentFormPhotosPreview();
     }
 
     function removeStagedStudentPhoto(index) {
       stagedStudentPhotos.splice(index, 1);
       updateStudentFormPhotosPreview();
+      if (studentPhotoMode === 'camera' && !studentCameraStream && stagedStudentPhotos.length < MAX_STUDENT_CAMERA_SNAPS) {
+        startStudentCameraStream();
+      }
     }
 
     function updateStudentFormPhotosPreview() {
       const countElem = document.getElementById('student-form-photos-count');
       const thumbBox = document.getElementById('student-form-thumbnails');
       if (countElem) {
-        countElem.textContent = `${stagedStudentPhotos.length} photo(s) staged`;
+        countElem.textContent = studentPhotoMode === 'camera'
+          ? `${stagedStudentPhotos.length}/${MAX_STUDENT_CAMERA_SNAPS} snaps staged`
+          : `${stagedStudentPhotos.length}/${MAX_STUDENT_UPLOAD_PHOTOS} photo(s) staged`;
       }
+      updateStudentCameraUI();
       if (!thumbBox) return;
 
       if (stagedStudentPhotos.length === 0) {
@@ -4754,6 +4998,12 @@
         alert('First name, username, and roll number are required.');
         return;
       }
+      if (studentPhotoMode === 'camera' && stagedStudentPhotos.length > MAX_STUDENT_CAMERA_SNAPS) {
+        alert(`Live camera snap mode allows up to ${MAX_STUDENT_CAMERA_SNAPS} photos maximum.`);
+        return;
+      }
+
+      stopStudentCameraStream();
 
       const saveBtn = document.getElementById('btn-save-student');
       const saveLabel = document.getElementById('btn-save-student-label');
@@ -4774,6 +5024,7 @@
       formData.append('roll_number', roll);
       formData.append('department', dept);
       if (clsId) formData.append('student_class_id', clsId);
+      formData.append('photo_source', studentPhotoMode);
 
       stagedStudentPhotos.forEach(p => {
         formData.append('photos', p);

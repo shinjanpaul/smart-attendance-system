@@ -407,6 +407,67 @@ class AttendanceAPITestCase(TestCase):
         self.assertIsInstance(stu.face_embedding, list)
         self.assertGreaterEqual(len(stu.face_embedding), 2)  # raw angle + normalized centroid
 
+    def test_21_student_photo_source_camera_max3_and_upload_embeddings(self):
+        from pathlib import Path
+        ayush_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'Ayush.jpeg'
+        if not ayush_path.exists():
+            self.skipTest("Sample real face image Ayush.jpeg not found.")
+        raw_bytes = ayush_path.read_bytes()
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+
+        # 1. Camera snap mode with 4 photos MUST fail cleanly (max 3 allowed)
+        four_snaps = [SimpleUploadedFile(f'snap_{i}.jpg', raw_bytes, content_type='image/jpeg') for i in range(4)]
+        r_over = self.client.post('/api/users/admin-create-user/', {
+            'role': 'STUDENT',
+            'username': 'cam_over_limit',
+            'roll_number': 'IT901',
+            'student_class_id': self.class_csea.id,
+            'photo_source': 'camera',
+            'photos': four_snaps,
+        })
+        self.assertEqual(r_over.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(CustomUser.objects.filter(username='cam_over_limit').exists())
+
+        # 2. Camera snap mode with 3 real face snaps succeeds & builds 3 angles + centroid (4 vectors)
+        three_snaps = [SimpleUploadedFile(f'snap_{i}.jpg', raw_bytes, content_type='image/jpeg') for i in range(3)]
+        r_cam_ok = self.client.post('/api/users/admin-create-user/', {
+            'role': 'STUDENT',
+            'username': 'cam_3_snaps',
+            'roll_number': 'IT902',
+            'student_class_id': self.class_csea.id,
+            'photo_source': 'camera',
+            'photos': three_snaps,
+        })
+        self.assertEqual(r_cam_ok.status_code, status.HTTP_201_CREATED)
+        cam_stu = CustomUser.objects.get(username='cam_3_snaps')
+        self.assertEqual(len(cam_stu.face_embedding), 4)
+
+        # 3. Upload from storage mode still allows up to 5 photos via admin-update-user
+        five_uploads = [SimpleUploadedFile(f'up_{i}.jpg', raw_bytes, content_type='image/jpeg') for i in range(5)]
+        r_up_ok = self.client.post(f'/api/users/{cam_stu.id}/admin-update-user/', {
+            'photo_source': 'upload',
+            'photos': five_uploads,
+        })
+        self.assertEqual(r_up_ok.status_code, status.HTTP_200_OK)
+        cam_stu.refresh_from_db()
+        self.assertEqual(len(cam_stu.face_embedding), 6)  # 5 angles + 1 centroid
+
+        # 4. Faceless blank image returns 400 cleanly instead of silently saving empty embedding
+        buf = io.BytesIO()
+        Image.new('RGB', (200, 200), (240, 240, 240)).save(buf, format='JPEG')
+        blank_file = SimpleUploadedFile('blank.jpg', buf.getvalue(), content_type='image/jpeg')
+        r_blank = self.client.post('/api/users/admin-create-user/', {
+            'role': 'STUDENT',
+            'username': 'faceless_stu',
+            'roll_number': 'IT903',
+            'student_class_id': self.class_csea.id,
+            'photo_source': 'camera',
+            'photos': [blank_file],
+        })
+        self.assertEqual(r_blank.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(CustomUser.objects.filter(username='faceless_stu').exists())
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer

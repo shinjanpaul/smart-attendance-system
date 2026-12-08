@@ -151,6 +151,60 @@ class UserViewSet(viewsets.ModelViewSet):
         self.perform_destroy(instance)
         return Response({'message': f"Successfully deleted {u_role.lower()} '{u_name}'."}, status=status.HTTP_200_OK)
 
+    @staticmethod
+    def _apply_student_face_photos(user, photos, photo_source='upload'):
+        """
+        Extracts 128-D multi-angle face embeddings and assigns profile_picture.
+        Enforces max 3 photos for live camera snaps and max 5 for file uploads.
+        """
+        if not photos:
+            return None
+
+        source = (photo_source or 'upload').strip().lower()
+        max_photos = 3 if source == 'camera' else 5
+        if len(photos) > max_photos:
+            mode_label = 'live camera snap mode' if source == 'camera' else 'file upload mode'
+            return Response(
+                {'error': f"Maximum {max_photos} face photos allowed in {mode_label}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        valid_embeddings = []
+        best_pic_file = None
+        for p_file in photos:
+            try:
+                p_bytes = p_file.read()
+                img = decode_image_with_exif(p_bytes)
+                if img is None:
+                    continue
+                encs = generate_image_encodings(img)
+                if encs and len(encs) > 0:
+                    primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
+                    valid_embeddings.append(primary_enc)
+                    best_pic_file = p_file
+            except Exception as e:
+                print(f"[AI Admin] Photo processing note: {e}")
+
+        if not valid_embeddings:
+            return Response(
+                {'error': 'No clear face detected in the provided photo(s). Please capture or upload clear, well-lit face photos.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if best_pic_file is not None and hasattr(best_pic_file, 'seek'):
+            best_pic_file.seek(0)
+        user.profile_picture = best_pic_file
+
+        avg_emb = np.mean(np.array(valid_embeddings, dtype=np.float32), axis=0)
+        norm = np.linalg.norm(avg_emb)
+        if norm > 0:
+            avg_emb = avg_emb / norm
+        # Multi-angle biometric bank: store all individual angles + centroid
+        all_embs = [e for e in valid_embeddings]
+        all_embs.append(avg_emb.tolist())
+        user.face_embedding = all_embs
+        return None
+
     @action(detail=False, methods=['post'], url_path='admin-create-user')
     def admin_create_user(self, request):
         role = request.data.get('role', 'STUDENT').upper()
@@ -163,6 +217,7 @@ class UserViewSet(viewsets.ModelViewSet):
         student_class_id = request.data.get('student_class_id')
         password = request.data.get('password', '').strip()
         photos = request.FILES.getlist('photos') or request.FILES.getlist('photo')
+        photo_source = request.data.get('photo_source', 'upload')
 
         if not username:
             return Response({'error': 'Username is required.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -204,32 +259,9 @@ class UserViewSet(viewsets.ModelViewSet):
                 default_class = StudentClass.objects.filter(name__icontains='B.Tech IT').first()
                 user.student_class = default_class
 
-        # Process face photos for student if provided
-        if photos:
-            user.profile_picture = photos[-1]
-            valid_embeddings = []
-            for p_file in photos:
-                try:
-                    p_bytes = p_file.read()
-                    img = decode_image_with_exif(p_bytes)
-                    if img is None:
-                        continue
-                    encs = generate_image_encodings(img)
-                    if encs and len(encs) > 0:
-                        primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-                        valid_embeddings.append(primary_enc)
-                except Exception as e:
-                    print(f"[AI Admin] Photo processing note: {e}")
-
-            if valid_embeddings:
-                avg_emb = np.mean(np.array(valid_embeddings, dtype=np.float32), axis=0)
-                norm = np.linalg.norm(avg_emb)
-                if norm > 0:
-                    avg_emb = avg_emb / norm
-                # Multi-angle biometric bank: store all individual angles + centroid
-                all_embs = [e for e in valid_embeddings]
-                all_embs.append(avg_emb.tolist())
-                user.face_embedding = all_embs
+        photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
+        if photo_err is not None:
+            return photo_err
 
         user.save()
         try:
@@ -249,6 +281,7 @@ class UserViewSet(viewsets.ModelViewSet):
         username = request.data.get('username', '').strip()
         roll_number = request.data.get('roll_number', '').strip()
         photos = request.FILES.getlist('photos') or request.FILES.getlist('photo')
+        photo_source = request.data.get('photo_source', 'upload')
 
         if username:
             user = CustomUser.objects.filter(username__iexact=username).first()
@@ -285,31 +318,9 @@ class UserViewSet(viewsets.ModelViewSet):
         if password and str(password).strip():
             user.set_password(str(password).strip())
 
-        if photos:
-            user.profile_picture = photos[-1]
-            valid_embeddings = []
-            for p_file in photos:
-                try:
-                    p_bytes = p_file.read()
-                    img = decode_image_with_exif(p_bytes)
-                    if img is None:
-                        continue
-                    encs = generate_image_encodings(img)
-                    if encs and len(encs) > 0:
-                        primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-                        valid_embeddings.append(primary_enc)
-                except Exception as e:
-                    print(f"[AI Admin] Photo update note: {e}")
-
-            if valid_embeddings:
-                avg_emb = np.mean(np.array(valid_embeddings, dtype=np.float32), axis=0)
-                norm = np.linalg.norm(avg_emb)
-                if norm > 0:
-                    avg_emb = avg_emb / norm
-                # Multi-angle biometric bank: store all individual angles + centroid
-                all_embs = [e for e in valid_embeddings]
-                all_embs.append(avg_emb.tolist())
-                user.face_embedding = all_embs
+        photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
+        if photo_err is not None:
+            return photo_err
 
         user.save()
         try:
