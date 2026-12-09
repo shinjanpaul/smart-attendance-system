@@ -103,17 +103,26 @@ class UserViewSet(viewsets.ModelViewSet):
         throttle_classes=[LoginRateThrottle],
     )
     def student_biometric_login(self, request):
-        username = request.data.get('username', '').strip()
+        roll_number = (request.data.get('roll_number') or '').strip()
+        username = (request.data.get('username') or '').strip()
         photo = request.FILES.get('photo') or (request.FILES.getlist('photos')[:1] or [None])[0]
 
-        if not username or not photo:
+        if (not roll_number and not username) or not photo:
             return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        student = CustomUser.objects.filter(
-            username__iexact=username,
-            role='STUDENT',
-            is_active=True,
-        ).first()
+        student = None
+        if roll_number:
+            student = CustomUser.objects.filter(
+                roll_number__iexact=roll_number,
+                role='STUDENT',
+                is_active=True,
+            ).first()
+        if not student and username:
+            student = CustomUser.objects.filter(
+                username__iexact=username,
+                role='STUDENT',
+                is_active=True,
+            ).first()
         if not student or not student.face_embedding:
             return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
 

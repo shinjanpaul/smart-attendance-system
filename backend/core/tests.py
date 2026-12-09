@@ -317,11 +317,11 @@ class AttendanceAPITestCase(TestCase):
         self.assertIn(self.student1.id, present_ids)
         self.assertNotIn(self.student_other.id, present_ids)
 
-        # 2. Student biometric login succeeds with matching photo and rejects mismatched student
+        # 2. Student biometric login succeeds with roll_number + matching photo and rejects mismatched student
         self.client.credentials()
         selfie = SimpleUploadedFile('selfie.jpg', raw_bytes, content_type='image/jpeg')
         r_bio_ok = self.client.post('/api/users/student-biometric-login/', {
-            'username': self.student1.username,
+            'roll_number': self.student1.roll_number,
             'photo': selfie,
         }, format='multipart')
         self.assertEqual(r_bio_ok.status_code, status.HTTP_200_OK)
@@ -329,10 +329,17 @@ class AttendanceAPITestCase(TestCase):
 
         selfie2 = SimpleUploadedFile('selfie2.jpg', raw_bytes, content_type='image/jpeg')
         r_bio_fail = self.client.post('/api/users/student-biometric-login/', {
-            'username': self.student2.username,
+            'roll_number': self.student2.roll_number,
             'photo': selfie2,
         }, format='multipart')
         self.assertEqual(r_bio_fail.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        selfie3 = SimpleUploadedFile('selfie3.jpg', raw_bytes, content_type='image/jpeg')
+        r_bio_missing = self.client.post('/api/users/student-biometric-login/', {
+            'roll_number': 'NONEXISTENT_ROLL',
+            'photo': selfie3,
+        }, format='multipart')
+        self.assertEqual(r_bio_missing.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_20_admin_photo_upload_and_supabase_storage_backend(self):
         import json

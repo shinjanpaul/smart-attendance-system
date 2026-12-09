@@ -246,23 +246,51 @@
         </div>
       </div>
 
-      <!-- STUDENT PORTAL SECTION (Biometric Face Verification Required) -->
+      <!-- STUDENT PORTAL SECTION (Roll Number + Real-Time Kiosk Face Verification) -->
       <div id="section-student-login" class="hidden flex flex-col gap-3">
         <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-semibold text-secondary">Student Username</label>
-          <input id="student-login-username" type="text" placeholder="e.g. shinjan_paul" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30 text-on-surface" />
+          <label class="text-xs font-semibold text-secondary">Student Roll Number</label>
+          <input id="student-login-roll" type="text" placeholder="e.g. IT202601 or IT2354016" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30 text-on-surface uppercase" />
         </div>
 
         <div class="flex flex-col gap-2">
-          <label class="text-xs font-semibold text-secondary">Live Face Verification (Selfie)</label>
+          <div class="flex items-center justify-between">
+            <label class="text-xs font-semibold text-secondary flex items-center gap-1">
+              <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+              <span>Live Kiosk Face Verification</span>
+            </label>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="switchStudentLoginCamera()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold text-primary flex items-center gap-1">
+                <span class="material-symbols-outlined text-[13px]">cameraswitch</span>
+                <span id="student-login-cam-facing-label">Front Camera</span>
+              </button>
+              <button type="button" onclick="toggleStudentLoginCamera()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold text-secondary">
+                <span id="student-login-cam-toggle-label">Restart</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="student-login-cam-box" class="relative w-full h-52 rounded-2xl overflow-hidden bg-black flex items-center justify-center shadow-inner border border-primary/30">
+            <video id="student-login-video" autoplay playsinline class="w-full h-full object-cover"></video>
+            <div id="student-login-flash" class="absolute inset-0 bg-white opacity-0 pointer-events-none transition-opacity duration-150 z-20"></div>
+            <div id="student-login-cam-status" class="absolute bottom-2 left-1/2 -translate-x-1/2 max-w-[92%] px-2.5 py-1 rounded-full bg-black/80 backdrop-blur-md text-white text-[10px] font-semibold flex items-center gap-1 z-20 pointer-events-none text-center">
+              <span class="material-symbols-outlined text-emerald-400 text-[14px]">face_retouching_natural</span>
+              <span id="student-login-cam-status-text">Align your face &amp; tap Verify below</span>
+            </div>
+          </div>
+
+          <!-- Hidden fallback photo input only if camera permission fails -->
           <input id="student-login-selfie" type="file" accept="image/*" capture="user" class="hidden" onchange="handleStudentSelfieSelected(this.files)" />
-          <button type="button" onclick="document.getElementById('student-login-selfie').click()" class="w-full p-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-dashed border-primary/50 text-primary font-semibold text-xs flex items-center justify-center gap-2 transition-all">
-            <span class="material-symbols-outlined text-[18px]">face_retouching_natural</span>
-            <span id="student-selfie-label">Capture / Choose Verification Selfie</span>
-          </button>
+          <div id="student-login-fallback-wrap" class="hidden">
+            <button type="button" onclick="document.getElementById('student-login-selfie').click()" class="w-full p-2.5 rounded-xl bg-surface-container-low border border-dashed border-primary/50 text-primary font-semibold text-[11px] flex items-center justify-center gap-1.5">
+              <span class="material-symbols-outlined text-[16px]">upload</span>
+              <span id="student-selfie-label">Fallback: Choose Verification Photo</span>
+            </button>
+          </div>
+
           <div class="text-[10px] text-secondary flex items-center gap-1">
             <span class="material-symbols-outlined text-[14px] text-primary">verified_user</span>
-            <span>Matched against your enrolled 128-D cloud biometric vector.</span>
+            <span>Real-time live camera snap matched against your Roll Number's 128-D cloud vector.</span>
           </div>
         </div>
       </div>
@@ -1414,6 +1442,100 @@
     const API_BASE = `${BACKEND_BASE}/api`;
     let activeTab = 'dashboard';
     let studentSelfieFile = null;
+    let studentLoginCameraStream = null;
+    let studentLoginCamFacingMode = 'user';
+
+    function updateStudentLoginCameraUI() {
+      const lbl = document.getElementById('student-login-cam-facing-label');
+      if (lbl) {
+        lbl.textContent = studentLoginCamFacingMode === 'user' ? 'Front Camera' : 'Back Camera';
+      }
+      const togLbl = document.getElementById('student-login-cam-toggle-label');
+      if (togLbl) {
+        togLbl.textContent = studentLoginCameraStream ? 'Close' : 'Open Camera';
+      }
+      _applyCameraMirror('student-login-video', studentLoginCamFacingMode);
+    }
+
+    async function startStudentLoginCamera() {
+      const video = document.getElementById('student-login-video');
+      const statusTxt = document.getElementById('student-login-cam-status-text');
+      const fallbackWrap = document.getElementById('student-login-fallback-wrap');
+      try {
+        stopStudentLoginCamera();
+        studentLoginCameraStream = await _openCameraMediaStream(studentLoginCamFacingMode);
+        if (video) {
+          video.srcObject = studentLoginCameraStream;
+          try { await video.play(); } catch (e) {}
+        }
+        if (fallbackWrap) fallbackWrap.classList.add('hidden');
+        if (statusTxt) statusTxt.textContent = 'Align your face & tap Verify below';
+        updateStudentLoginCameraUI();
+      } catch (err) {
+        if (fallbackWrap) fallbackWrap.classList.remove('hidden');
+        if (statusTxt) statusTxt.textContent = 'Camera unavailable — use fallback photo below';
+        updateStudentLoginCameraUI();
+      }
+    }
+
+    function stopStudentLoginCamera() {
+      if (studentLoginCameraStream) {
+        studentLoginCameraStream.getTracks().forEach(t => t.stop());
+        studentLoginCameraStream = null;
+      }
+      const video = document.getElementById('student-login-video');
+      if (video) video.srcObject = null;
+      updateStudentLoginCameraUI();
+    }
+
+    function toggleStudentLoginCamera() {
+      if (studentLoginCameraStream) {
+        stopStudentLoginCamera();
+      } else {
+        startStudentLoginCamera();
+      }
+    }
+
+    async function switchStudentLoginCamera() {
+      studentLoginCamFacingMode = (studentLoginCamFacingMode === 'user') ? 'environment' : 'user';
+      updateStudentLoginCameraUI();
+      if (studentLoginCameraStream) {
+        await startStudentLoginCamera();
+      }
+    }
+
+    async function captureStudentLoginLiveSnap() {
+      const video = document.getElementById('student-login-video');
+      if (!video || !studentLoginCameraStream || video.readyState < 2 || !video.videoWidth) {
+        return null;
+      }
+      const maxDim = 640;
+      let w = video.videoWidth;
+      let h = video.videoHeight;
+      if (w > maxDim || h > maxDim) {
+        if (w > h) {
+          h = Math.round((h * maxDim) / w);
+          w = maxDim;
+        } else {
+          w = Math.round((w * maxDim) / h);
+          h = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+
+      const flash = document.getElementById('student-login-flash');
+      if (flash) {
+        flash.style.opacity = '0.85';
+        setTimeout(() => { flash.style.opacity = '0'; }, 150);
+      }
+
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.90));
+      if (!blob) return null;
+      return new File([blob], `student_kiosk_login_${Date.now()}.jpg`, { type: 'image/jpeg' });
+    }
 
     function getAuthToken() {
       return state?.authToken || localStorage.getItem('veriface_auth_token') || null;
@@ -2653,6 +2775,7 @@
       if (errBox) errBox.classList.add('hidden');
 
       if (r === 'teacher') {
+        stopStudentLoginCamera();
         if (btnTeacher) btnTeacher.className = 'py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center';
         if (btnStudent) btnStudent.className = 'py-2.5 rounded-lg text-secondary text-center';
         if (btnAdmin) btnAdmin.className = 'py-2.5 rounded-lg text-secondary text-center flex items-center justify-center gap-1';
@@ -2673,12 +2796,14 @@
         if (secTeacher) secTeacher.classList.add('hidden');
         if (secStudent) secStudent.classList.remove('hidden');
         if (secAdmin) secAdmin.classList.add('hidden');
-        if (btnSubmitText) btnSubmitText.textContent = 'Verify Face & Enter Portal';
+        if (btnSubmitText) btnSubmitText.textContent = 'Take Live Snap & Verify';
         if (btnSubmitIcon) btnSubmitIcon.textContent = 'face_retouching_natural';
 
-        const stUname = document.getElementById('student-login-username')?.value?.trim() || state.selectedStudent?.username || '';
-        document.getElementById('login-input').value = stUname;
+        const stRoll = document.getElementById('student-login-roll')?.value?.trim() || state.selectedStudent?.roll_number || '';
+        document.getElementById('login-input').value = stRoll;
+        startStudentLoginCamera();
       } else { // admin
+        stopStudentLoginCamera();
         if (btnAdmin) btnAdmin.className = 'py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center flex items-center justify-center gap-1';
         if (btnTeacher) btnTeacher.className = 'py-2.5 rounded-lg text-secondary text-center';
         if (btnStudent) btnStudent.className = 'py-2.5 rounded-lg text-secondary text-center';
@@ -2826,11 +2951,21 @@
       }
 
       if (state.currentUserRole === 'student') {
-        // STUDENT LOGIN: Biometric Face Verification
-        const uname = (document.getElementById('student-login-username')?.value || '').trim();
-        if (!uname || !studentSelfieFile) {
+        // STUDENT LOGIN: Roll Number + Real-Time Kiosk Face Verification
+        const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
+        if (!rollNum) {
           if (errBox && errText) {
-            errText.textContent = 'Please enter your student username and capture/select a verification selfie.';
+            errText.textContent = 'Please enter your Roll Number first.';
+            errBox.classList.remove('hidden');
+          }
+          document.getElementById('student-login-roll')?.focus();
+          return;
+        }
+
+        if (!studentLoginCameraStream && !studentSelfieFile) {
+          await startStudentLoginCamera();
+          if (errBox && errText && studentLoginCameraStream) {
+            errText.textContent = 'Live camera started — align your face and tap "Take Live Snap & Verify".';
             errBox.classList.remove('hidden');
           }
           return;
@@ -2838,15 +2973,26 @@
 
         const submitBtn = document.getElementById('btn-portal-submit');
         const submitTextElem = document.getElementById('btn-portal-text');
-        const origText = submitTextElem ? submitTextElem.textContent : 'Verify Face & Enter Portal';
+        const origText = submitTextElem ? submitTextElem.textContent : 'Take Live Snap & Verify';
         if (submitBtn) submitBtn.disabled = true;
-        if (submitTextElem) submitTextElem.textContent = 'Verifying Face Biometrics...';
+        if (submitTextElem) submitTextElem.textContent = 'Capturing & Verifying Face...';
 
         try {
-          const cleanSelfie = await preprocessImageFile(studentSelfieFile);
+          let snapFile = await captureStudentLoginLiveSnap();
+          if (!snapFile && studentSelfieFile) {
+            snapFile = await preprocessImageFile(studentSelfieFile);
+          }
+          if (!snapFile) {
+            if (errBox && errText) {
+              errText.textContent = 'Camera is still warming up — please wait a second and tap Verify again.';
+              errBox.classList.remove('hidden');
+            }
+            return;
+          }
+
           const formData = new FormData();
-          formData.append('username', uname);
-          formData.append('photo', cleanSelfie);
+          formData.append('roll_number', rollNum);
+          formData.append('photo', snapFile);
 
           const res = await fetch(`${API_BASE}/users/student-biometric-login/`, {
             method: 'POST',
@@ -2862,6 +3008,7 @@
             return;
           }
 
+          stopStudentLoginCamera();
           setAuthSession(data.token, data.user, 'student');
           state.currentUser = data.user;
           state.selectedStudent = data.user;
@@ -3345,7 +3492,10 @@
 
     function performLogout() {
       clearAuthSession();
+      stopStudentLoginCamera();
       studentSelfieFile = null;
+      const rollInput = document.getElementById('student-login-roll');
+      if (rollInput) rollInput.value = '';
       state.currentUser = null;
       state.currentUserRole = 'teacher';
 
@@ -3607,11 +3757,19 @@
     let webcamStream = null;
     let currentFacingMode = 'environment'; // Default to back camera for scanning classroom/students
 
+    function _applyCameraMirror(videoId, facingMode) {
+      const video = document.getElementById(videoId);
+      if (video) {
+        video.style.transform = (facingMode === 'user') ? 'scaleX(-1)' : 'scaleX(1)';
+      }
+    }
+
     function updateCameraUI() {
       const label = document.getElementById('cam-facing-label');
       if (label) {
         label.textContent = currentFacingMode === 'environment' ? 'Back Camera' : 'Front Camera';
       }
+      _applyCameraMirror('webcam-video', currentFacingMode);
     }
 
     async function switchCamera() {
@@ -3829,6 +3987,7 @@
       if (facingLbl) {
         facingLbl.textContent = kioskFacingMode === 'user' ? 'Front Camera' : 'Back Camera';
       }
+      _applyCameraMirror('kiosk-video', kioskFacingMode);
       const pauseLbl = document.getElementById('btn-kiosk-pause-label');
       if (pauseLbl) {
         pauseLbl.textContent = kioskScanPaused ? 'Resume Auto-Scan' : 'Pause Auto-Scan';
@@ -3851,6 +4010,7 @@
           video.srcObject = kioskStream;
           try { await video.play(); } catch (e) {}
         }
+        updateKioskUI();
         setKioskStatus('Ready — Student can walk up to camera');
       } catch (err) {
         setKioskStatus('Camera unavailable — batch features below still work');
@@ -5103,6 +5263,7 @@
       if (facingLabel) {
         facingLabel.textContent = studentCamFacingMode === 'user' ? 'Front Camera' : 'Back Camera';
       }
+      _applyCameraMirror('student-webcam-video', studentCamFacingMode);
       const toggleLabel = document.getElementById('btn-student-cam-toggle-label');
       if (toggleLabel) {
         toggleLabel.textContent = studentCameraStream ? 'Done Snapping' : 'Open Camera';
