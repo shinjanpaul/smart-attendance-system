@@ -3287,6 +3287,23 @@
           console.warn('Could not fetch initial attendance logs:', e);
         }
 
+        // 5. Fetch Subjects & Productivity Tasks
+        try {
+          const [subjRes, tasksRes] = await Promise.all([
+            authFetch(`${API_BASE}/subjects/`),
+            authFetch(`${API_BASE}/tasks/`)
+          ]);
+          if (subjRes.ok) {
+            state.subjects = await subjRes.json();
+          }
+          if (tasksRes.ok) {
+            state.tasks = await tasksRes.json();
+            updateTaskSummaryBadges();
+          }
+        } catch(e) {
+          console.warn('Could not fetch subjects/tasks:', e);
+        }
+
         updateNetworkStatus(true);
         return true;
       } catch (err) {
@@ -4213,8 +4230,8 @@
         // Ensure bottom nav is always hidden when student is viewing
         if (bottomNav) bottomNav.classList.add('hidden');
 
-        if (['take-attendance', 'attendance-review', 'face-id'].includes(tab)) {
-          alert('Access Restricted: Only authenticated faculty members with verified passwords can access camera scanning or biometric enrollment.');
+        if (['take-attendance', 'attendance-review', 'face-id', 'tasks-teacher', 'task-create', 'task-detail-teacher', 'task-submissions', 'task-evaluate'].includes(tab)) {
+          alert('Access Restricted: Only authenticated faculty members with verified passwords can access camera scanning, grading, or biometric enrollment.');
           return;
         }
 
@@ -4253,11 +4270,13 @@
       if (target) target.classList.remove('hidden');
 
       // Update Nav highlighting
-      const navIds = ['dashboard', 'take-attendance', 'attendance-review', 'history', 'face-id'];
+      const navIds = ['dashboard', 'take-attendance', 'attendance-review', 'history', 'tasks', 'face-id'];
+      const effectiveNav = tab.startsWith('task') ? 'tasks' : tab;
       navIds.forEach(id => {
         const btn = document.getElementById('nav-' + id);
         if (btn) {
-          if (id === tab) {
+          if (id === 'take-attendance') return;
+          if (id === effectiveNav) {
             btn.className = 'flex flex-col items-center text-primary font-semibold text-xs';
           } else {
             btn.className = 'flex flex-col items-center text-secondary text-xs hover:text-on-surface';
@@ -4273,7 +4292,17 @@
         'take-attendance': 'Take Attendance',
         'attendance-review': 'Attendance Review',
         'history': state.currentUserRole === 'student' ? 'My Attendance History' : (state.currentUserRole === 'admin' ? 'All Attendance Logs' : 'Attendance History'),
-        'face-id': 'Face ID Registry'
+        'face-id': 'Face ID Registry',
+        'tasks-teacher': 'Tasks & Assignments',
+        'task-create': 'Create Assignment',
+        'task-detail-teacher': 'Assignment Details',
+        'task-submissions': 'Student Submissions',
+        'task-evaluate': 'Evaluate Submission',
+        'tasks-student': 'My Assignments',
+        'task-detail-student': 'Assignment Details',
+        'task-upload': 'Upload Assignment',
+        'task-submitted': 'Assignment Submitted',
+        'task-result': 'Results & Feedback'
       };
       document.getElementById('header-screen-title').textContent = titleMap[tab] || 'VeriFace AI';
       window.scrollTo(0, 0);
@@ -6620,6 +6649,908 @@
       } catch (err) {
         console.warn('URL routing notice:', err);
       }
+    }
+
+    // =========================================================================
+    // PRODUCTIVITY MODULE: TASKS, ASSIGNMENTS, SUBMISSIONS & EVALUATION (10 SCREENS)
+    // =========================================================================
+    let teacherTaskFilter = 'all';
+    let studentTaskFilter = 'all';
+    let submissionFilter = 'all';
+    let activeTaskObj = null;
+    let activeTaskRoster = [];
+    let activeSubmissionObj = null;
+    let createTaskPriority = 'MEDIUM';
+    let createTaskAssignMode = 'cohort';
+    let createTaskPaperFile = null;
+    let studentAnswerFile = null;
+    let evalDecision = 'APPROVED';
+    let evalAllowResub = false;
+
+    function _esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function _formatShortDate(isoStr) {
+      if (!isoStr) return '—';
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return String(isoStr);
+      return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
+
+    async function refreshTasksData() {
+      if (!getAuthToken()) return;
+      try {
+        const res = await authFetch(`${API_BASE}/tasks/`);
+        if (res.ok) {
+          state.tasks = await res.json();
+          updateTaskSummaryBadges();
+        }
+      } catch (e) {
+        console.warn('Tasks fetch note:', e);
+      }
+    }
+
+    function updateTaskSummaryBadges() {
+      const tasks = state.tasks || [];
+      const fBadge = document.getElementById('faculty-tasks-badge');
+      const aBadge = document.getElementById('admin-tasks-badge');
+      const sText = document.getElementById('student-tasks-summary-text');
+
+      if (fBadge) {
+        const evalCnt = tasks.reduce((acc, t) => acc + (t.stats?.pending_eval || 0), 0);
+        fBadge.textContent = evalCnt > 0 ? `${evalCnt} To Eval` : `${tasks.length} Tasks`;
+      }
+      if (aBadge) {
+        aBadge.textContent = `${tasks.length} Tasks`;
+      }
+      if (sText) {
+        let pend = 0;
+        let evald = 0;
+        tasks.forEach(t => {
+          const ms = t.my_submission;
+          if (!ms || (ms.status === 'REJECTED' && ms.allow_resubmission)) pend++;
+          else if (ms.status === 'APPROVED' || ms.status === 'REJECTED') evald++;
+        });
+        sText.textContent = `${pend} Pending • ${evald} Evaluated (${tasks.length} total)`;
+      }
+    }
+
+    async function openTasksHome() {
+      await refreshTasksData();
+      if (state.currentUserRole === 'student') {
+        renderStudentTasksScreen();
+        navigateTo('tasks-student');
+      } else {
+        renderTeacherTasksScreen();
+        navigateTo('tasks-teacher');
+      }
+    }
+
+    // --- SCREEN 1: TEACHER TASKS & ASSIGNMENTS ---
+    function setTeacherTaskFilter(filter) {
+      teacherTaskFilter = filter;
+      document.querySelectorAll('.tt-filter-tab').forEach(btn => {
+        const isSel = btn.getAttribute('data-filter') === filter;
+        btn.className = isSel
+          ? 'tt-filter-tab px-3.5 py-1.5 rounded-full font-bold bg-primary text-white shadow-sm whitespace-nowrap'
+          : 'tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap';
+      });
+      renderTeacherTasksScreen();
+    }
+
+    function renderTeacherTasksScreen() {
+      const tasks = state.tasks || [];
+      let cntActive = 0, cntNeedsEval = 0, cntClosed = 0;
+      tasks.forEach(t => {
+        const isClosed = t.status === 'COMPLETED';
+        const needsEval = (t.stats?.pending_eval || 0) > 0;
+        if (isClosed) cntClosed++;
+        else cntActive++;
+        if (needsEval) cntNeedsEval++;
+      });
+
+      const tabAll = document.querySelector('#teacher-tasks-filter-bar [data-filter="all"]');
+      const tabAct = document.querySelector('#teacher-tasks-filter-bar [data-filter="active"]');
+      const tabEvl = document.querySelector('#teacher-tasks-filter-bar [data-filter="needs-eval"]');
+      const tabCls = document.querySelector('#teacher-tasks-filter-bar [data-filter="closed"]');
+      if (tabAll) tabAll.textContent = `All (${tasks.length})`;
+      if (tabAct) tabAct.textContent = `Active (${cntActive})`;
+      if (tabEvl) tabEvl.textContent = `Needs Eval (${cntNeedsEval})`;
+      if (tabCls) tabCls.textContent = `Closed (${cntClosed})`;
+
+      const filtered = tasks.filter(t => {
+        if (teacherTaskFilter === 'active') return t.status !== 'COMPLETED';
+        if (teacherTaskFilter === 'needs-eval') return (t.stats?.pending_eval || 0) > 0;
+        if (teacherTaskFilter === 'closed') return t.status === 'COMPLETED';
+        return true;
+      });
+
+      const grid = document.getElementById('teacher-tasks-grid');
+      if (!grid) return;
+      if (filtered.length === 0) {
+        grid.innerHTML = `<div class="col-span-full bg-surface-container-lowest rounded-2xl p-8 text-center border border-outline-variant/30 text-xs text-secondary space-y-2">
+          <span class="material-symbols-outlined text-4xl text-primary/40">assignment</span>
+          <div class="font-bold text-on-surface text-sm">No assignments in this filter</div>
+          <p>Tap "Create Assignment" above to publish your first task.</p>
+        </div>`;
+        return;
+      }
+
+      grid.innerHTML = filtered.map(t => {
+        const st = t.stats || { total_assigned: 0, submitted: 0, not_submitted: 0, pending_eval: 0 };
+        const subjText = t.subject_code ? `${_esc(t.subject_code)} • ${_esc(t.subject_name)}` : (_esc(t.assigned_to_full_name || 'All Students'));
+        const prioColor = t.priority === 'HIGH'
+          ? 'bg-error-container text-on-error-container'
+          : (t.priority === 'MEDIUM' ? 'bg-tertiary-fixed text-on-tertiary-fixed-variant' : 'bg-secondary-container text-on-secondary-container');
+        const evalBadge = st.pending_eval > 0
+          ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-tertiary-fixed text-on-tertiary-fixed-variant">Awaiting Evaluation (${st.pending_eval})</span>`
+          : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-secondary-container text-on-secondary-container">${t.status === 'COMPLETED' ? 'Closed' : 'Up to date'}</span>`;
+
+        return `
+          <article class="bg-surface-container-lowest rounded-2xl border border-outline-variant/40 p-4 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex items-start justify-between gap-2 mb-1.5">
+                <span class="text-[10px] font-bold text-primary bg-primary-fixed/60 px-2.5 py-0.5 rounded-md truncate">${subjText}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${prioColor} shrink-0">${_esc(t.priority)}</span>
+              </div>
+              <h2 class="font-bold text-sm text-on-surface">${_esc(t.title)}</h2>
+              <div class="flex items-center gap-1 text-[11px] text-secondary mt-1">
+                <span class="material-symbols-outlined text-[15px]">schedule</span>
+                <span>Due ${_formatShortDate(t.deadline)}</span>
+              </div>
+            </div>
+            <div class="pt-2 border-t border-outline-variant/20 space-y-2.5">
+              <div class="grid grid-cols-3 gap-1.5 text-center text-xs">
+                <div class="bg-surface-container-low rounded-lg p-1.5"><div class="text-[9px] text-secondary">Assigned</div><div class="font-bold text-on-surface">${st.total_assigned}</div></div>
+                <div class="bg-surface-container-low rounded-lg p-1.5"><div class="text-[9px] text-secondary">Submitted</div><div class="font-bold text-primary">${st.submitted}</div></div>
+                <div class="bg-surface-container-low rounded-lg p-1.5"><div class="text-[9px] text-secondary">Missing</div><div class="font-bold text-error">${st.not_submitted}</div></div>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                ${evalBadge}
+                <button onclick="openTeacherTaskDetail(${t.id})" class="text-xs font-bold text-primary hover:underline inline-flex items-center gap-0.5 shrink-0">
+                  <span>${st.pending_eval > 0 ? 'Review' : 'Details'}</span>
+                  <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
+                </button>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    // --- SCREEN 2: CREATE ASSIGNMENT ---
+    function openCreateTaskScreen() {
+      createTaskPriority = 'MEDIUM';
+      createTaskAssignMode = 'cohort';
+      createTaskPaperFile = null;
+      document.getElementById('task-create-title').value = '';
+      document.getElementById('task-create-desc').value = '';
+      document.getElementById('task-create-max-marks').value = '20';
+      const tomorrow = new Date(Date.now() + 7 * 86400000);
+      document.getElementById('task-create-date').value = tomorrow.toISOString().slice(0, 10);
+      document.getElementById('task-create-time').value = '23:59';
+      clearTaskPaperFile();
+
+      const subjSel = document.getElementById('task-create-subject');
+      if (subjSel) {
+        const subjs = state.subjects || [];
+        subjSel.innerHTML = '<option value="">General / All Subjects</option>' +
+          subjs.map(s => `<option value="${s.id}">${_esc(s.code)} • ${_esc(s.name)}</option>`).join('');
+      }
+      const clsSel = document.getElementById('task-assign-class');
+      if (clsSel) {
+        const classes = state.classes || [];
+        clsSel.innerHTML = classes.map(c => `<option value="${c.id}">${_esc(c.name)}</option>`).join('');
+      }
+      const stuSel = document.getElementById('task-assign-student');
+      if (stuSel) {
+        const students = state.students || [];
+        stuSel.innerHTML = students.map(s => `<option value="${s.id}">${_esc(s.first_name)} ${_esc(s.last_name)} (${_esc(s.roll_number || s.username)})</option>`).join('');
+      }
+
+      selectTaskPriority('MEDIUM');
+      selectTaskAssignMode('cohort');
+      navigateTo('task-create');
+    }
+
+    function selectTaskPriority(prio) {
+      createTaskPriority = prio;
+      document.querySelectorAll('.task-priority-btn').forEach(b => {
+        const active = b.getAttribute('data-priority') === prio;
+        b.className = active
+          ? 'task-priority-btn py-2 rounded-lg font-bold bg-surface-container-lowest text-primary shadow-sm'
+          : 'task-priority-btn py-2 rounded-lg font-bold text-secondary';
+      });
+    }
+
+    function selectTaskAssignMode(mode) {
+      createTaskAssignMode = mode;
+      document.querySelectorAll('.task-assign-btn').forEach(b => {
+        const active = b.getAttribute('data-assign') === mode;
+        b.className = active
+          ? 'task-assign-btn w-full flex items-center justify-between p-2.5 rounded-xl border-2 border-primary bg-primary-fixed/40 text-left'
+          : 'task-assign-btn w-full flex items-center justify-between p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-left';
+        const radio = b.querySelector('.assign-radio');
+        if (radio) {
+          radio.className = active
+            ? 'assign-radio w-4 h-4 rounded-full border-2 border-primary bg-primary'
+            : 'assign-radio w-4 h-4 rounded-full border-2 border-outline-variant';
+        }
+      });
+      document.getElementById('task-assign-class-wrap')?.classList.toggle('hidden', mode !== 'cohort');
+      document.getElementById('task-assign-student-wrap')?.classList.toggle('hidden', mode !== 'individual');
+    }
+
+    function handleTaskPaperSelected(files) {
+      const f = (files && files.length) ? files[0] : null;
+      if (!f) return;
+      if (f.size > 25 * 1024 * 1024) {
+        alert('File exceeds 25MB limit.');
+        return;
+      }
+      createTaskPaperFile = f;
+      document.getElementById('task-paper-name').textContent = `${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)`;
+      document.getElementById('task-paper-preview').classList.remove('hidden');
+    }
+
+    function clearTaskPaperFile() {
+      createTaskPaperFile = null;
+      const inp = document.getElementById('task-paper-input');
+      if (inp) inp.value = '';
+      document.getElementById('task-paper-preview')?.classList.add('hidden');
+    }
+
+    async function publishNewTask() {
+      const title = document.getElementById('task-create-title')?.value.trim();
+      const desc = document.getElementById('task-create-desc')?.value.trim();
+      const dateStr = document.getElementById('task-create-date')?.value;
+      const timeStr = document.getElementById('task-create-time')?.value || '23:59';
+      const maxMarks = document.getElementById('task-create-max-marks')?.value || '20';
+      const subjId = document.getElementById('task-create-subject')?.value;
+
+      if (!title || !desc || !dateStr) {
+        alert('Title, description, and deadline date are required.');
+        return;
+      }
+
+      const btn = document.getElementById('btn-publish-task');
+      const lbl = document.getElementById('btn-publish-task-label');
+      if (btn) btn.disabled = true;
+      if (lbl) lbl.textContent = 'Publishing Assignment...';
+
+      try {
+        const fd = new FormData();
+        fd.append('title', title);
+        fd.append('description', desc);
+        fd.append('deadline', `${dateStr}T${timeStr}:00`);
+        fd.append('priority', createTaskPriority);
+        fd.append('max_marks', maxMarks);
+        if (subjId) fd.append('subject', subjId);
+        if (createTaskAssignMode === 'cohort') {
+          const cid = document.getElementById('task-assign-class')?.value;
+          if (cid) fd.append('student_class', cid);
+        } else if (createTaskAssignMode === 'individual') {
+          const sid = document.getElementById('task-assign-student')?.value;
+          if (sid) fd.append('assigned_to', sid);
+        }
+        if (createTaskPaperFile) {
+          fd.append('question_paper', createTaskPaperFile);
+        }
+
+        const res = await authFetch(`${API_BASE}/tasks/`, { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert('Failed to publish assignment: ' + (data.detail || JSON.stringify(data)));
+          return;
+        }
+        showLiveToast({ title: 'Assignment Published', message: `"${title}" is now live for students.`, type: 'success', icon: 'assignment_turned_in' });
+        await refreshTasksData();
+        renderTeacherTasksScreen();
+        navigateTo('tasks-teacher');
+      } catch (err) {
+        alert('Error creating assignment: ' + err.message);
+      } finally {
+        if (btn) btn.disabled = false;
+        if (lbl) lbl.textContent = 'Publish Assignment';
+      }
+    }
+
+    // --- SCREEN 4: TEACHER ASSIGNMENT DETAIL ---
+    function openTeacherTaskDetail(taskId) {
+      const task = (state.tasks || []).find(t => t.id === taskId);
+      if (!task) return;
+      activeTaskObj = task;
+
+      const st = task.stats || { total_assigned: 0, submitted: 0, not_submitted: 0, pending_eval: 0 };
+      const pct = st.total_assigned > 0 ? Math.round((st.submitted / st.total_assigned) * 100) : 0;
+
+      document.getElementById('td-subject-pill').textContent = task.subject_code ? `${task.subject_code} • ${task.subject_name}` : 'General Course';
+      document.getElementById('td-priority-pill').textContent = `${task.priority} PRIORITY`;
+      document.getElementById('td-title').textContent = task.title;
+      document.getElementById('td-desc').textContent = task.description || '';
+      document.getElementById('td-deadline').textContent = _formatShortDate(task.deadline);
+
+      const paperCard = document.getElementById('td-paper-card');
+      const paperName = document.getElementById('td-paper-name');
+      if (task.question_paper_url) {
+        paperCard.classList.remove('opacity-60');
+        paperName.textContent = task.question_paper_name || 'Question_Paper.pdf';
+      } else {
+        paperCard.classList.add('opacity-60');
+        paperName.textContent = 'No question paper attached';
+      }
+
+      document.getElementById('td-progress-pct').textContent = `${pct}% submitted`;
+      document.getElementById('td-cohort-name').textContent = task.student_class_name || task.assigned_to_full_name || 'All Students';
+      document.getElementById('td-progress-bar').style.width = `${pct}%`;
+      document.getElementById('td-progress-fraction').textContent = `${st.submitted} of ${st.total_assigned} students`;
+      document.getElementById('td-progress-remaining').textContent = `${st.not_submitted} remaining`;
+
+      document.getElementById('td-stat-total').textContent = st.total_assigned;
+      document.getElementById('td-stat-submitted').textContent = st.submitted;
+      document.getElementById('td-stat-not-submitted').textContent = st.not_submitted;
+      document.getElementById('td-stat-pending').textContent = st.pending_eval;
+
+      document.getElementById('td-close-btn').textContent = task.status === 'COMPLETED' ? 'Reopen Task' : 'Mark Closed';
+      document.getElementById('td-view-subs-btn').querySelector('span').textContent = `View Student Submissions (${st.submitted})`;
+
+      navigateTo('task-detail-teacher');
+    }
+
+    function openCurrentTaskPaper() {
+      if (!activeTaskObj || !activeTaskObj.question_paper_url) {
+        alert('No question paper file was attached to this assignment.');
+        return;
+      }
+      window.open(activeTaskObj.question_paper_url, '_blank', 'noopener');
+    }
+
+    async function toggleTeacherTaskStatus() {
+      if (!activeTaskObj) return;
+      const nextStatus = activeTaskObj.status === 'COMPLETED' ? 'PENDING' : 'COMPLETED';
+      const res = await authFetch(`${API_BASE}/tasks/${activeTaskObj.id}/`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      if (res.ok) {
+        await refreshTasksData();
+        openTeacherTaskDetail(activeTaskObj.id);
+      }
+    }
+
+    async function deleteCurrentTeacherTask() {
+      if (!activeTaskObj) return;
+      if (!confirm(`Delete assignment "${activeTaskObj.title}" and all its submissions?`)) return;
+      const res = await authFetch(`${API_BASE}/tasks/${activeTaskObj.id}/`, { method: 'DELETE' });
+      if (res.ok) {
+        activeTaskObj = null;
+        await refreshTasksData();
+        renderTeacherTasksScreen();
+        navigateTo('tasks-teacher');
+      }
+    }
+
+    // --- SCREEN 3: STUDENT SUBMISSIONS ROSTER ---
+    async function openTeacherSubmissionsForCurrentTask() {
+      if (!activeTaskObj) return;
+      submissionFilter = 'all';
+      document.getElementById('sub-search-input').value = '';
+      try {
+        const res = await authFetch(`${API_BASE}/tasks/${activeTaskObj.id}/roster/`);
+        if (res.ok) {
+          const payload = await res.json();
+          activeTaskObj = payload.task || activeTaskObj;
+          activeTaskRoster = payload.roster || [];
+        }
+      } catch (e) {
+        console.warn('Roster load error:', e);
+      }
+
+      const st = activeTaskObj.stats || {};
+      document.getElementById('sub-task-subject-pill').textContent = activeTaskObj.subject_code || 'Course';
+      document.getElementById('sub-task-title').textContent = activeTaskObj.title;
+      document.getElementById('sub-stat-total').textContent = activeTaskRoster.length;
+      document.getElementById('sub-stat-pending').textContent = st.pending_eval ?? 0;
+      document.getElementById('sub-stat-avg').textContent = st.avg_score != null ? `${st.avg_score}/${activeTaskObj.max_marks}` : '—';
+
+      setSubmissionFilter('all');
+      navigateTo('task-submissions');
+    }
+
+    function setSubmissionFilter(filter) {
+      submissionFilter = filter;
+      document.querySelectorAll('.sub-filter-tab').forEach(btn => {
+        const active = btn.getAttribute('data-filter') === filter;
+        btn.className = active
+          ? 'sub-filter-tab px-3.5 py-1.5 rounded-full font-bold bg-primary text-white whitespace-nowrap'
+          : 'sub-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap';
+      });
+      renderTeacherSubmissionsList();
+    }
+
+    function renderTeacherSubmissionsList() {
+      const q = (document.getElementById('sub-search-input')?.value || '').trim().toLowerCase();
+      const filtered = (activeTaskRoster || []).filter(r => {
+        const nameMatch = (r.student_full_name || '').toLowerCase().includes(q) || (r.student_roll || '').toLowerCase().includes(q) || (r.student_name || '').toLowerCase().includes(q);
+        if (!nameMatch) return false;
+        if (submissionFilter === 'pending') return r.status === 'PENDING';
+        if (submissionFilter === 'evaluated') return r.status === 'APPROVED' || r.status === 'REJECTED';
+        if (submissionFilter === 'not-submitted') return !r.submitted || r.status === 'NOT_SUBMITTED';
+        return true;
+      });
+
+      const list = document.getElementById('teacher-submissions-list');
+      const empty = document.getElementById('sub-empty-state');
+      if (!list) return;
+      if (filtered.length === 0) {
+        list.innerHTML = '';
+        empty?.classList.remove('hidden');
+        return;
+      }
+      empty?.classList.add('hidden');
+
+      list.innerHTML = filtered.map((r) => {
+        const initials = (r.student_full_name || r.student_name || 'ST').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+        let pill = '<span class="px-2.5 py-1 rounded-full bg-secondary-container text-on-secondary-container font-bold text-[10px]">Not Submitted</span>';
+        if (r.status === 'PENDING') {
+          pill = '<span class="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[10px]">Pending Evaluation</span>';
+        } else if (r.status === 'APPROVED') {
+          pill = `<span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[10px]">Evaluated ${r.score != null ? r.score + '/' + (r.task_max_marks || 20) : ''}</span>`;
+        } else if (r.status === 'REJECTED') {
+          pill = '<span class="px-2.5 py-1 rounded-full bg-error-container text-on-error-container font-bold text-[10px]">Rejected</span>';
+        }
+
+        return `
+          <div class="bg-surface-container-lowest rounded-2xl p-3.5 border border-outline-variant/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-full bg-primary-fixed text-primary font-bold flex items-center justify-center shrink-0 overflow-hidden text-xs">
+                ${r.student_avatar ? `<img src="${_esc(r.student_avatar)}" class="w-full h-full object-cover" />` : initials}
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="font-bold text-xs text-on-surface">${_esc(r.student_full_name)}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-surface-container-low text-[10px] font-semibold text-secondary">${_esc(r.student_roll || r.student_name)}</span>
+                </div>
+                <div class="text-[11px] text-secondary mt-0.5 flex flex-wrap items-center gap-2">
+                  <span>${r.submitted ? _formatShortDate(r.submitted_at) : 'No submission recorded'}</span>
+                  ${r.submission_file_url ? `<a href="${_esc(r.submission_file_url)}" target="_blank" rel="noopener" class="text-primary font-semibold hover:underline">${_esc(r.submission_file_name || 'View File')}</a>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center justify-between sm:justify-end gap-2">
+              ${pill}
+              ${r.submitted
+                ? `<button onclick="openEvaluateSubmission(${r.id})" class="px-3 py-1.5 rounded-xl bg-primary text-white font-bold text-[11px] hover:bg-primary-container">Evaluate</button>`
+                : `<button disabled class="px-3 py-1.5 rounded-xl bg-surface-container text-secondary/50 font-bold text-[11px] cursor-not-allowed">Locked</button>`}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // --- SCREEN 5: EVALUATE SUBMISSION ---
+    function openEvaluateSubmission(subId) {
+      const sub = (activeTaskRoster || []).find(r => r.id === subId);
+      if (!sub) return;
+      activeSubmissionObj = sub;
+      evalDecision = sub.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+      evalAllowResub = !!sub.allow_resubmission;
+
+      const initials = (sub.student_full_name || 'ST').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+      document.getElementById('eval-avatar-box').innerHTML = sub.student_avatar
+        ? `<img src="${_esc(sub.student_avatar)}" class="w-full h-full object-cover" />`
+        : initials;
+      document.getElementById('eval-student-name').textContent = `${sub.student_full_name} • ${sub.student_roll || sub.student_name}`;
+      document.getElementById('eval-submitted-at').textContent = `Submitted ${_formatShortDate(sub.submitted_at)}`;
+      document.getElementById('eval-task-pill').textContent = activeTaskObj?.title || sub.task_title;
+      document.getElementById('eval-status-pill').textContent = sub.status;
+
+      const fName = document.getElementById('eval-file-name');
+      fName.textContent = sub.submission_file_name || 'No file attached';
+
+      const notesBox = document.getElementById('eval-notes-box');
+      if (sub.notes && sub.notes.trim()) {
+        document.getElementById('eval-notes-text').textContent = sub.notes;
+        notesBox.classList.remove('hidden');
+      } else {
+        notesBox.classList.add('hidden');
+      }
+
+      const maxM = activeTaskObj?.max_marks || sub.task_max_marks || 20;
+      document.getElementById('eval-max-marks').value = maxM;
+      document.getElementById('eval-marks-obtained').value = sub.score != null ? sub.score : '';
+      document.getElementById('eval-feedback').value = sub.feedback || '';
+      updateEvalScoreBadge();
+      setEvalDecision(evalDecision);
+      _renderEvalResubToggle();
+      navigateTo('task-evaluate');
+    }
+
+    function openEvaluatedSubmissionFile() {
+      if (!activeSubmissionObj || !activeSubmissionObj.submission_file_url) {
+        alert('No answer file attached.');
+        return;
+      }
+      window.open(activeSubmissionObj.submission_file_url, '_blank', 'noopener');
+    }
+
+    function updateEvalScoreBadge() {
+      const val = parseFloat(document.getElementById('eval-marks-obtained')?.value || '0') || 0;
+      const max = parseFloat(document.getElementById('eval-max-marks')?.value || '20') || 20;
+      const pct = Math.min(100, Math.max(0, Math.round((val / max) * 100)));
+      const grade = pct >= 90 ? 'A' : (pct >= 80 ? 'B' : (pct >= 70 ? 'C' : (pct >= 60 ? 'D' : 'F')));
+      document.getElementById('eval-score-badge').textContent = `${pct}% • Grade ${grade}`;
+    }
+
+    function setEvalDecision(choice) {
+      evalDecision = choice;
+      const bApp = document.getElementById('eval-btn-approve');
+      const bRej = document.getElementById('eval-btn-reject');
+      if (choice === 'APPROVED') {
+        bApp.className = 'py-2 rounded-lg font-bold bg-surface-container-lowest text-primary shadow-sm flex items-center justify-center gap-1';
+        bRej.className = 'py-2 rounded-lg font-bold text-secondary flex items-center justify-center gap-1';
+      } else {
+        bRej.className = 'py-2 rounded-lg font-bold bg-error-container text-on-error-container shadow-sm flex items-center justify-center gap-1';
+        bApp.className = 'py-2 rounded-lg font-bold text-secondary flex items-center justify-center gap-1';
+      }
+    }
+
+    function _renderEvalResubToggle() {
+      const tog = document.getElementById('eval-resubmit-toggle');
+      const knob = document.getElementById('eval-resubmit-knob');
+      if (!tog || !knob) return;
+      tog.classList.toggle('bg-primary', evalAllowResub);
+      tog.classList.toggle('bg-outline-variant', !evalAllowResub);
+      knob.classList.toggle('translate-x-5', evalAllowResub);
+      knob.classList.toggle('translate-x-0', !evalAllowResub);
+    }
+
+    function toggleEvalResubmission() {
+      evalAllowResub = !evalAllowResub;
+      _renderEvalResubToggle();
+    }
+
+    async function publishEvaluation() {
+      if (!activeSubmissionObj) return;
+      const marks = document.getElementById('eval-marks-obtained')?.value;
+      const feedback = document.getElementById('eval-feedback')?.value || '';
+      const btn = document.getElementById('eval-publish-btn');
+      if (btn) btn.disabled = true;
+
+      try {
+        const res = await authFetch(`${API_BASE}/submissions/${activeSubmissionObj.id}/evaluate/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status: evalDecision,
+            score: marks === '' ? null : marks,
+            feedback: feedback,
+            allow_resubmission: evalAllowResub
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.error || 'Failed to save evaluation.');
+          return;
+        }
+        showLiveToast({ title: 'Result Published', message: `${activeSubmissionObj.student_full_name}'s grade saved to Supabase.`, type: 'success', icon: 'grading' });
+        await refreshTasksData();
+        await openTeacherSubmissionsForCurrentTask();
+      } catch (err) {
+        alert('Error saving evaluation: ' + err.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // --- SCREEN 6: STUDENT MY ASSIGNMENTS ---
+    function _getStudentTaskBucket(t) {
+      const ms = t.my_submission;
+      if (ms) {
+        if (ms.status === 'APPROVED') return 'evaluated';
+        if (ms.status === 'REJECTED') return ms.allow_resubmission ? 'pending' : 'evaluated';
+        return 'submitted';
+      }
+      return 'pending';
+    }
+
+    function setStudentTaskFilter(filter) {
+      studentTaskFilter = filter;
+      document.querySelectorAll('.st-filter-tab').forEach(b => {
+        const active = b.getAttribute('data-filter') === filter;
+        b.className = active
+          ? 'st-filter-tab px-3.5 py-1.5 rounded-xl font-bold bg-primary text-white whitespace-nowrap'
+          : 'st-filter-tab px-3.5 py-1.5 rounded-xl font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap';
+      });
+      renderStudentTasksScreen();
+    }
+
+    function renderStudentTasksScreen() {
+      const u = state.currentUser || {};
+      const fullName = `${u.first_name || ''} ${u.last_name || ''}`.trim() || u.username || 'Student';
+      const initials = fullName.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+      document.getElementById('stu-tasks-initials').textContent = initials;
+      document.getElementById('stu-tasks-meta').textContent = `${fullName} • ${u.roll_number || u.username} • ${u.student_class_name || 'Student Portal'}`;
+
+      const tasks = state.tasks || [];
+      let cntPending = 0, cntSubmitted = 0, cntEvaluated = 0, cntOverdue = 0;
+      tasks.forEach(t => {
+        const b = _getStudentTaskBucket(t);
+        if (b === 'pending') {
+          cntPending++;
+          if (t.is_overdue && !t.my_submission) cntOverdue++;
+        } else if (b === 'submitted') cntSubmitted++;
+        else if (b === 'evaluated') cntEvaluated++;
+      });
+
+      document.getElementById('stu-stat-pending').textContent = cntPending;
+      document.getElementById('stu-stat-submitted').textContent = cntSubmitted;
+      document.getElementById('stu-stat-evaluated').textContent = cntEvaluated;
+      document.getElementById('stu-stat-overdue').textContent = cntOverdue;
+
+      const filtered = tasks.filter(t => studentTaskFilter === 'all' || _getStudentTaskBucket(t) === studentTaskFilter);
+      const grid = document.getElementById('student-tasks-grid');
+      if (!grid) return;
+
+      if (filtered.length === 0) {
+        grid.innerHTML = `<div class="col-span-full bg-surface-container-lowest rounded-2xl p-8 text-center border border-outline-variant/30 text-xs text-secondary">No assignments found in this view.</div>`;
+        return;
+      }
+
+      grid.innerHTML = filtered.map(t => {
+        const ms = t.my_submission;
+        let badge = '<span class="px-2.5 py-1 rounded-full bg-secondary-container text-on-secondary-fixed-variant font-bold text-[10px]">Not Submitted</span>';
+        let ctaText = 'Submit Work';
+        let ctaCls = 'bg-primary text-white';
+
+        if (ms) {
+          if (ms.status === 'APPROVED') {
+            badge = `<span class="px-2.5 py-1 rounded-full bg-primary-fixed text-primary font-bold text-[10px]">Evaluated • ${ms.score ?? '—'}/${t.max_marks}</span>`;
+            ctaText = 'View Feedback';
+            ctaCls = 'bg-surface-container-low text-on-surface border border-outline-variant/50';
+          } else if (ms.status === 'REJECTED') {
+            badge = '<span class="px-2.5 py-1 rounded-full bg-error-container text-on-error-container font-bold text-[10px]">Rejected – Resubmission Required</span>';
+            ctaText = ms.allow_resubmission ? 'Resubmit' : 'View Feedback';
+            ctaCls = 'bg-error-container text-on-error-container';
+          } else {
+            badge = '<span class="px-2.5 py-1 rounded-full bg-tertiary-fixed text-on-tertiary-fixed-variant font-bold text-[10px]">Submitted – Pending Eval</span>';
+            ctaText = 'View Submission';
+            ctaCls = 'bg-surface-container-low text-on-surface border border-outline-variant/50';
+          }
+        } else if (t.is_overdue) {
+          badge = '<span class="px-2.5 py-1 rounded-full bg-error-container text-on-error-container font-bold text-[10px]">Overdue</span>';
+          ctaText = 'Submit Late';
+        }
+
+        const subjText = t.subject_code ? `${_esc(t.subject_code)} • ${_esc(t.subject_name)}` : 'Coursework';
+        const profText = t.assigned_by_full_name || t.assigned_by_name || 'Faculty';
+
+        return `
+          <article class="bg-surface-container-lowest rounded-2xl p-4 border border-outline-variant/40 shadow-sm flex flex-col justify-between gap-3">
+            <div class="space-y-1.5">
+              <div class="flex items-start justify-between gap-2">
+                ${badge}
+                <span class="text-[10px] font-semibold text-secondary shrink-0">${subjText}</span>
+              </div>
+              <h2 class="font-bold text-sm text-on-surface">${_esc(t.title)}</h2>
+              <div class="text-[11px] text-secondary flex flex-wrap gap-3">
+                <span>${_esc(profText)}</span>
+                <span>Due: ${_formatShortDate(t.deadline)}</span>
+              </div>
+            </div>
+            <div class="pt-2 border-t border-outline-variant/20 flex items-center justify-between text-xs">
+              <span class="text-[11px] text-secondary">Max Marks: ${t.max_marks}</span>
+              <button onclick="openStudentTaskCardAction(${t.id})" class="px-3 py-1.5 rounded-xl font-bold text-[11px] ${ctaCls}">${ctaText}</button>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function openStudentTaskCardAction(taskId) {
+      const task = (state.tasks || []).find(t => t.id === taskId);
+      if (!task) return;
+      activeTaskObj = task;
+      const ms = task.my_submission;
+      if (ms && (ms.status === 'APPROVED' || (ms.status === 'REJECTED' && !ms.allow_resubmission))) {
+        openStudentResultScreen(task);
+      } else if (ms && ms.status === 'PENDING') {
+        openSubmittedConfirmation(task, ms);
+      } else {
+        openStudentTaskDetail(task.id);
+      }
+    }
+
+    // --- SCREEN 7: STUDENT ASSIGNMENT DETAIL ---
+    function openStudentTaskDetail(taskId) {
+      const task = (state.tasks || []).find(t => t.id === taskId);
+      if (!task) return;
+      activeTaskObj = task;
+      const ms = task.my_submission;
+
+      document.getElementById('sd-title').textContent = task.title;
+      document.getElementById('sd-subject').textContent = task.subject_code ? `${task.subject_code} • ${task.subject_name}` : 'General Course';
+      document.getElementById('sd-instructor').textContent = task.assigned_by_full_name || task.assigned_by_name || 'Faculty';
+      document.getElementById('sd-deadline').textContent = _formatShortDate(task.deadline);
+      document.getElementById('sd-instructions').textContent = task.description || '';
+
+      const pill = document.getElementById('sd-status-pill');
+      const ctaLbl = document.getElementById('sd-primary-cta-label');
+      if (ms) {
+        if (ms.status === 'APPROVED') {
+          pill.textContent = `Evaluated (${ms.score ?? '—'}/${task.max_marks})`;
+          ctaLbl.textContent = 'View Marks & Feedback';
+        } else if (ms.status === 'REJECTED') {
+          pill.textContent = 'Rejected – Resubmit';
+          ctaLbl.textContent = 'Resubmit Assignment';
+        } else {
+          pill.textContent = 'Submitted – Pending';
+          ctaLbl.textContent = 'View / Update Submission';
+        }
+      } else {
+        pill.textContent = task.is_overdue ? 'Overdue' : 'Not Submitted';
+        ctaLbl.textContent = 'Upload Completed Assignment';
+      }
+
+      const paperSec = document.getElementById('sd-paper-section');
+      if (task.question_paper_url) {
+        paperSec.classList.remove('hidden');
+        document.getElementById('sd-paper-name').textContent = task.question_paper_name || 'Question_Paper.pdf';
+      } else {
+        paperSec.classList.add('hidden');
+      }
+
+      navigateTo('task-detail-student');
+    }
+
+    function handleStudentDetailPrimaryAction() {
+      if (!activeTaskObj) return;
+      const ms = activeTaskObj.my_submission;
+      if (ms && ms.status === 'APPROVED' && !ms.allow_resubmission) {
+        openStudentResultScreen(activeTaskObj);
+      } else {
+        openUploadForActiveTask();
+      }
+    }
+
+    // --- SCREEN 8: UPLOAD COMPLETED ASSIGNMENT ---
+    function openUploadForActiveTask() {
+      if (!activeTaskObj) return;
+      clearStudentAnswerFile();
+      document.getElementById('su-notes').value = activeTaskObj.my_submission?.notes || '';
+      document.getElementById('su-banner-title').textContent = `${activeTaskObj.title} • Due ${_formatShortDate(activeTaskObj.deadline)}`;
+      document.getElementById('su-status-pill').textContent = activeTaskObj.my_submission ? 'Resubmission' : 'Pending Submission';
+      navigateTo('task-upload');
+    }
+
+    function handleStudentAnswerFileSelected(files) {
+      const f = (files && files.length) ? files[0] : null;
+      if (!f) return;
+      if (f.size > 25 * 1024 * 1024) {
+        alert('File exceeds 25MB limit.');
+        return;
+      }
+      studentAnswerFile = f;
+      document.getElementById('su-staged-name').textContent = `${f.name} • ${(f.size / 1024 / 1024).toFixed(2)} MB`;
+      document.getElementById('su-staged-card').classList.remove('hidden');
+    }
+
+    function clearStudentAnswerFile() {
+      studentAnswerFile = null;
+      const inp = document.getElementById('su-file-input');
+      if (inp) inp.value = '';
+      document.getElementById('su-staged-card')?.classList.add('hidden');
+    }
+
+    async function submitStudentAssignment() {
+      if (!activeTaskObj) return;
+      if (!studentAnswerFile) {
+        alert('Please select your completed assignment file first.');
+        return;
+      }
+      const btn = document.getElementById('su-submit-btn');
+      const lbl = document.getElementById('su-submit-label');
+      if (btn) btn.disabled = true;
+      if (lbl) lbl.textContent = 'Uploading to Cloud...';
+
+      try {
+        const fd = new FormData();
+        fd.append('task', activeTaskObj.id);
+        fd.append('submission_file', studentAnswerFile);
+        fd.append('notes', document.getElementById('su-notes')?.value || '');
+
+        const res = await authFetch(`${API_BASE}/submissions/`, { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.error || 'Submission failed.');
+          return;
+        }
+        await refreshTasksData();
+        const updatedTask = (state.tasks || []).find(t => t.id === activeTaskObj.id) || activeTaskObj;
+        activeTaskObj = updatedTask;
+        openSubmittedConfirmation(updatedTask, data);
+      } catch (err) {
+        alert('Upload error: ' + err.message);
+      } finally {
+        if (btn) btn.disabled = false;
+        if (lbl) lbl.textContent = 'Submit Assignment';
+      }
+    }
+
+    // --- SCREEN 9: SUBMITTED CONFIRMATION ---
+    function openSubmittedConfirmation(task, sub) {
+      activeTaskObj = task;
+      activeSubmissionObj = sub;
+      document.getElementById('sc-submitted-at').textContent = _formatShortDate(sub?.submitted_at || new Date().toISOString());
+      document.getElementById('sc-task-title').textContent = task.title;
+      document.getElementById('sc-task-subject').textContent = task.subject_code ? `${task.subject_code} • ${task.subject_name}` : 'Coursework';
+      document.getElementById('sc-file-name').textContent = sub?.submission_file_name || 'Submitted File';
+      navigateTo('task-submitted');
+    }
+
+    function openSubmittedConfirmationFile() {
+      const url = activeSubmissionObj?.submission_file_url || activeTaskObj?.my_submission?.submission_file_url;
+      if (!url) {
+        alert('No answer file URL available yet.');
+        return;
+      }
+      window.open(url, '_blank', 'noopener');
+    }
+
+    // --- SCREEN 10: STUDENT RESULTS & FEEDBACK ---
+    function openStudentResultScreen(task) {
+      const sub = task.my_submission;
+      if (!sub) return;
+      activeTaskObj = task;
+      activeSubmissionObj = sub;
+      const maxM = task.max_marks || 20;
+      const score = sub.score != null ? sub.score : 0;
+      const pct = Math.min(100, Math.max(0, Math.round((score / maxM) * 100)));
+
+      document.getElementById('sr-sub-id').textContent = `Submission #VF-${task.id}-${sub.id}`;
+      document.getElementById('sr-subject').textContent = task.subject_code ? `${task.subject_code} • ${task.subject_name}` : 'Coursework';
+      document.getElementById('sr-title').textContent = task.title;
+      document.getElementById('sr-instructor').textContent = task.assigned_by_full_name || task.assigned_by_name || 'Faculty';
+      document.getElementById('sr-eval-date').textContent = _formatShortDate(sub.evaluated_at || sub.submitted_at);
+      document.getElementById('sr-feedback-instructor').textContent = task.assigned_by_full_name || task.assigned_by_name || 'Faculty';
+      document.getElementById('sr-feedback-time').textContent = _formatShortDate(sub.evaluated_at);
+      document.getElementById('sr-feedback-text').textContent = sub.feedback || 'No written comments provided.';
+
+      const pill = document.getElementById('sr-status-pill');
+      if (sub.status === 'REJECTED') {
+        pill.className = 'px-2.5 py-1 rounded-full bg-error-container text-on-error-container font-bold text-[10px]';
+        pill.textContent = 'Rejected';
+      } else {
+        pill.className = 'px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[10px]';
+        pill.textContent = 'Evaluated';
+      }
+
+      document.getElementById('sr-score-val').textContent = sub.score != null ? sub.score : '—';
+      document.getElementById('sr-score-max').textContent = `/ ${maxM}`;
+      document.getElementById('sr-score-pct').textContent = sub.score != null ? `${pct}%` : '—';
+      document.getElementById('sr-score-bar').style.width = `${sub.score != null ? pct : 0}%`;
+      document.getElementById('sr-score-caption').textContent = sub.status === 'REJECTED'
+        ? 'Resubmission requested by faculty.'
+        : (pct >= 80 ? 'Strong performance verified by VeriFace AI.' : 'Evaluation completed.');
+
+      document.getElementById('sr-resubmit-btn').classList.toggle('hidden', !sub.allow_resubmission);
+
+      const paperCard = document.getElementById('sr-paper-card');
+      if (task.question_paper_url) {
+        paperCard.classList.remove('hidden');
+        document.getElementById('sr-paper-name').textContent = task.question_paper_name || 'Question Paper';
+      } else {
+        paperCard.classList.add('hidden');
+      }
+      document.getElementById('sr-answer-name').textContent = sub.submission_file_name || 'Your Answer File';
+
+      navigateTo('task-result');
     }
 
     // Run on page load
