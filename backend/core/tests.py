@@ -633,6 +633,29 @@ class AttendanceAPITestCase(TestCase):
         self.assertEqual(r_stu_after.data['my_submission']['score'], 18.0)
         self.assertEqual(r_stu_after.data['my_submission']['feedback'], 'Clear Raft safety proof.')
 
+    def test_24_student_biometric_kiosk_throttle_allows_continuous_retries(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.client.credentials()
+
+        # 8 rapid biometric kiosk attempts must NOT hit the 5/min password throttle (HTTP 429)
+        for _ in range(8):
+            r = self.client.post('/api/users/student-biometric-login/', {
+                'roll_number': 'UNKNOWN_ROLL',
+            })
+            self.assertEqual(r.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Meanwhile password login stays protected at 5/minute and throttles on the 6th attempt
+        for i in range(6):
+            r_pwd = self.client.post('/api/users/login/', {
+                'username': 'teacher1',
+                'password': 'wrong-password',
+            }, format='json')
+            if i < 5:
+                self.assertEqual(r_pwd.status_code, status.HTTP_401_UNAUTHORIZED)
+            else:
+                self.assertEqual(r_pwd.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer

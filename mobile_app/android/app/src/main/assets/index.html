@@ -250,20 +250,24 @@
         </div>
       </div>
 
-      <!-- STUDENT PORTAL SECTION (Roll Number + Real-Time Kiosk Face Verification) -->
+      <!-- STUDENT PORTAL SECTION (Roll Number + Continuous Kiosk Face Verification) -->
       <div id="section-student-login" class="hidden flex flex-col gap-3">
         <div class="flex flex-col gap-1.5">
           <label class="text-xs font-semibold text-secondary">Student Roll Number</label>
-          <input id="student-login-roll" type="text" placeholder="e.g. IT202601 or IT2354016" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30 text-on-surface uppercase" />
+          <input id="student-login-roll" type="text" oninput="handleStudentRollInput()" placeholder="e.g. IT202601 or IT2354016" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30 text-on-surface uppercase" />
         </div>
 
         <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between flex-wrap gap-1">
             <label class="text-xs font-semibold text-secondary flex items-center gap-1">
               <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-              <span>Live Kiosk Face Verification</span>
+              <span>Auto-Kiosk Face Verification</span>
             </label>
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1">
+              <button type="button" onclick="toggleStudentLoginKioskPause()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold text-amber-700 flex items-center gap-0.5">
+                <span class="material-symbols-outlined text-[12px]">pause_circle</span>
+                <span id="student-login-kiosk-pause-label">Pause</span>
+              </button>
               <button type="button" onclick="switchStudentLoginCamera()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold text-primary flex items-center gap-1">
                 <span class="material-symbols-outlined text-[13px]">cameraswitch</span>
                 <span id="student-login-cam-facing-label">Front Camera</span>
@@ -277,9 +281,13 @@
           <div id="student-login-cam-box" class="relative w-full h-52 rounded-2xl overflow-hidden bg-black flex items-center justify-center shadow-inner border border-primary/30">
             <video id="student-login-video" autoplay playsinline class="w-full h-full object-cover"></video>
             <div id="student-login-flash" class="absolute inset-0 bg-white opacity-0 pointer-events-none transition-opacity duration-150 z-20"></div>
+            <div id="student-login-verified-overlay" class="hidden absolute inset-0 bg-emerald-600/85 backdrop-blur-xs flex flex-col items-center justify-center text-white gap-1.5 z-30">
+              <span class="material-symbols-outlined text-4xl">check_circle</span>
+              <span class="text-xs font-bold">Face Verified! Entering Dashboard...</span>
+            </div>
             <div id="student-login-cam-status" class="absolute bottom-2 left-1/2 -translate-x-1/2 max-w-[92%] px-2.5 py-1 rounded-full bg-black/80 backdrop-blur-md text-white text-[10px] font-semibold flex items-center gap-1 z-20 pointer-events-none text-center">
               <span class="material-symbols-outlined text-emerald-400 text-[14px]">face_retouching_natural</span>
-              <span id="student-login-cam-status-text">Align your face &amp; tap Verify below</span>
+              <span id="student-login-cam-status-text">Enter Roll Number above to start auto-verify</span>
             </div>
           </div>
 
@@ -294,7 +302,7 @@
 
           <div class="text-[10px] text-secondary flex items-center gap-1">
             <span class="material-symbols-outlined text-[14px] text-primary">verified_user</span>
-            <span>Real-time live camera snap matched against your Roll Number's 128-D cloud vector.</span>
+            <span>Hands-free kiosk mode automatically keeps scanning until your face matches — logs in without any OK button.</span>
           </div>
         </div>
       </div>
@@ -2112,6 +2120,17 @@
     let studentLoginCameraStream = null;
     let studentLoginCamFacingMode = 'user';
 
+    let studentLoginKioskTimer = null;
+    let studentLoginKioskPaused = false;
+    let studentLoginRequestInFlight = false;
+    let studentLoginRollDebounceTimer = null;
+    let studentLoginSessionCompleted = false;
+
+    function setStudentLoginStatus(text) {
+      const statusTxt = document.getElementById('student-login-cam-status-text');
+      if (statusTxt) statusTxt.textContent = text;
+    }
+
     function updateStudentLoginCameraUI() {
       const lbl = document.getElementById('student-login-cam-facing-label');
       if (lbl) {
@@ -2121,13 +2140,182 @@
       if (togLbl) {
         togLbl.textContent = studentLoginCameraStream ? 'Close' : 'Open Camera';
       }
-      _applyCameraMirror('student-login-video', studentLoginCamFacingMode);
+      const pauseLbl = document.getElementById('student-login-kiosk-pause-label');
+      if (pauseLbl) {
+        pauseLbl.textContent = studentLoginKioskPaused ? 'Resume' : 'Pause';
+      }
+      if (state && state.currentUserRole === 'student') {
+        const submitTextElem = document.getElementById('btn-portal-text');
+        if (submitTextElem) {
+          submitTextElem.textContent = studentLoginKioskTimer && !studentLoginKioskPaused
+            ? 'Auto Face Verify Running (Tap to Pause)'
+            : 'Start Auto Face Verification';
+        }
+      }
+    }
+
+    function stopStudentLoginKioskLoop(keepStatus = false) {
+      if (studentLoginRollDebounceTimer) {
+        clearTimeout(studentLoginRollDebounceTimer);
+        studentLoginRollDebounceTimer = null;
+      }
+      if (studentLoginKioskTimer) {
+        clearInterval(studentLoginKioskTimer);
+        studentLoginKioskTimer = null;
+      }
+      studentLoginRequestInFlight = false;
+      if (!keepStatus) {
+        setStudentLoginStatus('Auto-verify paused');
+      }
+      updateStudentLoginCameraUI();
+    }
+
+    function startStudentLoginKioskLoop() {
+      if (state.currentUserRole !== 'student' || studentLoginSessionCompleted) return;
+      const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
+      if (!rollNum || rollNum.length < 3) {
+        setStudentLoginStatus('Enter Roll Number above to start auto-verify');
+        return;
+      }
+      if (!studentLoginCameraStream) {
+        setStudentLoginStatus('Starting camera for auto-verify...');
+        return;
+      }
+      studentLoginKioskPaused = false;
+      if (studentLoginKioskTimer) clearInterval(studentLoginKioskTimer);
+      setStudentLoginStatus(`Scanning face for ${rollNum.toUpperCase()}...`);
+      updateStudentLoginCameraUI();
+      verifyStudentLoginKioskFrameOnce(false);
+      studentLoginKioskTimer = setInterval(() => {
+        if (!studentLoginKioskPaused && !studentLoginSessionCompleted && studentLoginCameraStream && !studentLoginRequestInFlight) {
+          verifyStudentLoginKioskFrameOnce(false);
+        }
+      }, 2200);
+    }
+
+    function toggleStudentLoginKioskPause() {
+      studentLoginKioskPaused = !studentLoginKioskPaused;
+      if (studentLoginKioskPaused) {
+        setStudentLoginStatus('Auto-scan paused — tap Resume to continue');
+      } else {
+        const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
+        if (!studentLoginKioskTimer && studentLoginCameraStream && rollNum.length >= 3) {
+          startStudentLoginKioskLoop();
+          return;
+        }
+        setStudentLoginStatus(`Resumed scanning for ${rollNum.toUpperCase() || 'student'}...`);
+        verifyStudentLoginKioskFrameOnce(true);
+      }
+      updateStudentLoginCameraUI();
+    }
+
+    function handleStudentRollInput() {
+      const errBox = document.getElementById('login-error-box');
+      if (errBox) errBox.classList.add('hidden');
+      const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
+      if (studentLoginRollDebounceTimer) {
+        clearTimeout(studentLoginRollDebounceTimer);
+        studentLoginRollDebounceTimer = null;
+      }
+      if (rollNum.length < 3) {
+        stopStudentLoginKioskLoop(true);
+        setStudentLoginStatus('Enter Roll Number above to start auto-verify');
+        return;
+      }
+      setStudentLoginStatus(`Preparing auto-verify for ${rollNum.toUpperCase()}...`);
+      studentLoginRollDebounceTimer = setTimeout(() => {
+        if (state.currentUserRole === 'student' && !studentLoginKioskPaused && !studentLoginSessionCompleted) {
+          if (!studentLoginCameraStream) {
+            startStudentLoginCamera();
+          } else {
+            startStudentLoginKioskLoop();
+          }
+        }
+      }, 750);
+    }
+
+    async function completeStudentBiometricLogin(data) {
+      if (studentLoginSessionCompleted) return;
+      studentLoginSessionCompleted = true;
+      stopStudentLoginKioskLoop(true);
+      _playCheckInBeep();
+      const overlay = document.getElementById('student-login-verified-overlay');
+      if (overlay) overlay.classList.remove('hidden');
+      setStudentLoginStatus('✓ Face Verified! Logging in...');
+
+      setTimeout(async () => {
+        if (overlay) overlay.classList.add('hidden');
+        stopStudentLoginCamera();
+        setAuthSession(data.token, data.user, 'student');
+        state.currentUser = data.user;
+        state.selectedStudent = data.user;
+        state.currentUserRole = 'student';
+        await loadBackendData();
+        setupStudentDashboard(data.user, state.selectedStudentFaculty);
+        showAppForRole('student');
+        if (data.user && data.user.id) {
+          subscribeStudentToWS(data.user.id);
+        }
+      }, 320);
+    }
+
+    async function verifyStudentLoginKioskFrameOnce(isManual = false) {
+      if (studentLoginSessionCompleted || state.currentUserRole !== 'student') return;
+      if (studentLoginRequestInFlight && !isManual) return;
+      const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
+      if (!rollNum || rollNum.length < 3) return;
+      const video = document.getElementById('student-login-video');
+      if (!video || !studentLoginCameraStream || video.readyState < 2 || !video.videoWidth) return;
+
+      studentLoginRequestInFlight = true;
+      setStudentLoginStatus(`Verifying ${rollNum.toUpperCase()} — hold steady...`);
+
+      try {
+        const snapFile = await captureStudentLoginLiveSnap(true);
+        if (!snapFile) {
+          setStudentLoginStatus('Camera warming up — retrying...');
+          return;
+        }
+        const formData = new FormData();
+        formData.append('roll_number', rollNum);
+        formData.append('photo', snapFile);
+
+        const res = await fetch(`${API_BASE}/users/student-biometric-login/`, {
+          method: 'POST',
+          body: formData
+        });
+
+        if (studentLoginSessionCompleted || state.currentUserRole !== 'student') return;
+
+        if (res.status === 429) {
+          studentLoginKioskPaused = true;
+          stopStudentLoginKioskLoop(true);
+          setStudentLoginStatus('Too many attempts — wait a moment then tap Resume');
+          return;
+        }
+
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.token && data.user) {
+          const errBox = document.getElementById('login-error-box');
+          if (errBox) errBox.classList.add('hidden');
+          await completeStudentBiometricLogin(data);
+          return;
+        }
+
+        setStudentLoginStatus(`Look clearly at camera (${rollNum.toUpperCase()}) — retrying...`);
+      } catch (err) {
+        setStudentLoginStatus('Waiting for connection — retrying automatically...');
+      } finally {
+        studentLoginRequestInFlight = false;
+      }
     }
 
     async function startStudentLoginCamera() {
       const video = document.getElementById('student-login-video');
-      const statusTxt = document.getElementById('student-login-cam-status-text');
       const fallbackWrap = document.getElementById('student-login-fallback-wrap');
+      const overlay = document.getElementById('student-login-verified-overlay');
+      if (overlay) overlay.classList.add('hidden');
+      studentLoginSessionCompleted = false;
       try {
         stopStudentLoginCamera();
         studentLoginCameraStream = await _openCameraMediaStream(studentLoginCamFacingMode);
@@ -2136,16 +2324,22 @@
           try { await video.play(); } catch (e) {}
         }
         if (fallbackWrap) fallbackWrap.classList.add('hidden');
-        if (statusTxt) statusTxt.textContent = 'Align your face & tap Verify below';
         updateStudentLoginCameraUI();
+        const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
+        if (rollNum.length >= 3 && !studentLoginKioskPaused) {
+          startStudentLoginKioskLoop();
+        } else {
+          setStudentLoginStatus('Enter Roll Number above to start auto-verify');
+        }
       } catch (err) {
         if (fallbackWrap) fallbackWrap.classList.remove('hidden');
-        if (statusTxt) statusTxt.textContent = 'Camera unavailable — use fallback photo below';
+        setStudentLoginStatus('Camera unavailable — use fallback photo below');
         updateStudentLoginCameraUI();
       }
     }
 
     function stopStudentLoginCamera() {
+      stopStudentLoginKioskLoop(true);
       if (studentLoginCameraStream) {
         studentLoginCameraStream.getTracks().forEach(t => t.stop());
         studentLoginCameraStream = null;
@@ -2158,7 +2352,9 @@
     function toggleStudentLoginCamera() {
       if (studentLoginCameraStream) {
         stopStudentLoginCamera();
+        setStudentLoginStatus('Camera closed — tap Open Camera to verify');
       } else {
+        studentLoginKioskPaused = false;
         startStudentLoginCamera();
       }
     }
@@ -2171,7 +2367,7 @@
       }
     }
 
-    async function captureStudentLoginLiveSnap() {
+    async function captureStudentLoginLiveSnap(silent = false) {
       const video = document.getElementById('student-login-video');
       if (!video || !studentLoginCameraStream || video.readyState < 2 || !video.videoWidth) {
         return null;
@@ -2193,10 +2389,12 @@
       canvas.height = h;
       canvas.getContext('2d').drawImage(video, 0, 0, w, h);
 
-      const flash = document.getElementById('student-login-flash');
-      if (flash) {
-        flash.style.opacity = '0.85';
-        setTimeout(() => { flash.style.opacity = '0'; }, 150);
+      if (!silent) {
+        const flash = document.getElementById('student-login-flash');
+        if (flash) {
+          flash.style.opacity = '0.85';
+          setTimeout(() => { flash.style.opacity = '0'; }, 150);
+        }
       }
 
       const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.90));
@@ -3482,8 +3680,10 @@
         if (secTeacher) secTeacher.classList.add('hidden');
         if (secStudent) secStudent.classList.remove('hidden');
         if (secAdmin) secAdmin.classList.add('hidden');
-        if (btnSubmitText) btnSubmitText.textContent = 'Take Live Snap & Verify';
+        if (btnSubmitText) btnSubmitText.textContent = 'Start Auto Face Verification';
         if (btnSubmitIcon) btnSubmitIcon.textContent = 'face_retouching_natural';
+        studentLoginKioskPaused = false;
+        studentLoginSessionCompleted = false;
 
         const stRoll = document.getElementById('student-login-roll')?.value?.trim() || state.selectedStudent?.roll_number || '';
         document.getElementById('login-input').value = stRoll;
@@ -3637,9 +3837,9 @@
       }
 
       if (state.currentUserRole === 'student') {
-        // STUDENT LOGIN: Roll Number + Real-Time Kiosk Face Verification
+        // STUDENT LOGIN: Roll Number + Auto-Kiosk Continuous Face Verification
         const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
-        if (!rollNum) {
+        if (!rollNum || rollNum.length < 3) {
           if (errBox && errText) {
             errText.textContent = 'Please enter your Roll Number first.';
             errBox.classList.remove('hidden');
@@ -3648,71 +3848,50 @@
           return;
         }
 
-        if (!studentLoginCameraStream && !studentSelfieFile) {
-          await startStudentLoginCamera();
-          if (errBox && errText && studentLoginCameraStream) {
-            errText.textContent = 'Live camera started — align your face and tap "Take Live Snap & Verify".';
-            errBox.classList.remove('hidden');
+        // Fallback file mode if device camera wasn't opened/permitted
+        if (!studentLoginCameraStream && studentSelfieFile) {
+          const submitBtn = document.getElementById('btn-portal-submit');
+          const submitTextElem = document.getElementById('btn-portal-text');
+          const origText = submitTextElem ? submitTextElem.textContent : 'Start Auto Face Verification';
+          if (submitBtn) submitBtn.disabled = true;
+          if (submitTextElem) submitTextElem.textContent = 'Verifying Uploaded Photo...';
+          try {
+            const snapFile = await preprocessImageFile(studentSelfieFile);
+            const formData = new FormData();
+            formData.append('roll_number', rollNum);
+            formData.append('photo', snapFile);
+            const res = await fetch(`${API_BASE}/users/student-biometric-login/`, { method: 'POST', body: formData });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.token || !data.user) {
+              if (errBox && errText) {
+                errText.textContent = data.error || 'Biometric verification failed.';
+                errBox.classList.remove('hidden');
+              }
+              return;
+            }
+            await completeStudentBiometricLogin(data);
+          } catch (err) {
+            if (errBox && errText) {
+              errText.textContent = 'Server connection error: ' + err.message;
+              errBox.classList.remove('hidden');
+            }
+          } finally {
+            if (submitBtn) submitBtn.disabled = false;
+            if (submitTextElem) submitTextElem.textContent = origText;
           }
           return;
         }
 
-        const submitBtn = document.getElementById('btn-portal-submit');
-        const submitTextElem = document.getElementById('btn-portal-text');
-        const origText = submitTextElem ? submitTextElem.textContent : 'Take Live Snap & Verify';
-        if (submitBtn) submitBtn.disabled = true;
-        if (submitTextElem) submitTextElem.textContent = 'Capturing & Verifying Face...';
+        if (!studentLoginCameraStream) {
+          studentLoginKioskPaused = false;
+          await startStudentLoginCamera();
+          return;
+        }
 
-        try {
-          let snapFile = await captureStudentLoginLiveSnap();
-          if (!snapFile && studentSelfieFile) {
-            snapFile = await preprocessImageFile(studentSelfieFile);
-          }
-          if (!snapFile) {
-            if (errBox && errText) {
-              errText.textContent = 'Camera is still warming up — please wait a second and tap Verify again.';
-              errBox.classList.remove('hidden');
-            }
-            return;
-          }
-
-          const formData = new FormData();
-          formData.append('roll_number', rollNum);
-          formData.append('photo', snapFile);
-
-          const res = await fetch(`${API_BASE}/users/student-biometric-login/`, {
-            method: 'POST',
-            body: formData
-          });
-          const data = await res.json().catch(() => ({}));
-
-          if (!res.ok || !data.token || !data.user) {
-            if (errBox && errText) {
-              errText.textContent = data.error || 'Biometric verification failed.';
-              errBox.classList.remove('hidden');
-            }
-            return;
-          }
-
-          stopStudentLoginCamera();
-          setAuthSession(data.token, data.user, 'student');
-          state.currentUser = data.user;
-          state.selectedStudent = data.user;
-          state.currentUserRole = 'student';
-          await loadBackendData();
-          setupStudentDashboard(data.user, state.selectedStudentFaculty);
-          showAppForRole('student');
-          if (data.user && data.user.id) {
-            subscribeStudentToWS(data.user.id);
-          }
-        } catch (err) {
-          if (errBox && errText) {
-            errText.textContent = 'Server connection error: ' + err.message;
-            errBox.classList.remove('hidden');
-          }
-        } finally {
-          if (submitBtn) submitBtn.disabled = false;
-          if (submitTextElem) submitTextElem.textContent = origText;
+        if (studentLoginKioskTimer && !studentLoginKioskPaused) {
+          toggleStudentLoginKioskPause();
+        } else {
+          startStudentLoginKioskLoop();
         }
         return;
       }
@@ -4475,19 +4654,11 @@
     let webcamStream = null;
     let currentFacingMode = 'environment'; // Default to back camera for scanning classroom/students
 
-    function _applyCameraMirror(videoId, facingMode) {
-      const video = document.getElementById(videoId);
-      if (video) {
-        video.style.transform = (facingMode === 'user') ? 'scaleX(-1)' : 'scaleX(1)';
-      }
-    }
-
     function updateCameraUI() {
       const label = document.getElementById('cam-facing-label');
       if (label) {
         label.textContent = currentFacingMode === 'environment' ? 'Back Camera' : 'Front Camera';
       }
-      _applyCameraMirror('webcam-video', currentFacingMode);
     }
 
     async function switchCamera() {
@@ -4705,7 +4876,6 @@
       if (facingLbl) {
         facingLbl.textContent = kioskFacingMode === 'user' ? 'Front Camera' : 'Back Camera';
       }
-      _applyCameraMirror('kiosk-video', kioskFacingMode);
       const pauseLbl = document.getElementById('btn-kiosk-pause-label');
       if (pauseLbl) {
         pauseLbl.textContent = kioskScanPaused ? 'Resume Auto-Scan' : 'Pause Auto-Scan';
@@ -5981,7 +6151,6 @@
       if (facingLabel) {
         facingLabel.textContent = studentCamFacingMode === 'user' ? 'Front Camera' : 'Back Camera';
       }
-      _applyCameraMirror('student-webcam-video', studentCamFacingMode);
       const toggleLabel = document.getElementById('btn-student-cam-toggle-label');
       if (toggleLabel) {
         toggleLabel.textContent = studentCameraStream ? 'Done Snapping' : 'Open Camera';

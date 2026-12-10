@@ -29,6 +29,10 @@ class LoginRateThrottle(AnonRateThrottle):
     scope = 'login'
 
 
+class BiometricKioskRateThrottle(AnonRateThrottle):
+    scope = 'biometric_kiosk'
+
+
 class StudentClassViewSet(viewsets.ModelViewSet):
     queryset = StudentClass.objects.all()
     serializer_class = StudentClassSerializer
@@ -100,7 +104,7 @@ class UserViewSet(viewsets.ModelViewSet):
         detail=False,
         methods=['post'],
         url_path='student-biometric-login',
-        throttle_classes=[LoginRateThrottle],
+        throttle_classes=[BiometricKioskRateThrottle],
     )
     def student_biometric_login(self, request):
         roll_number = (request.data.get('roll_number') or '').strip()
