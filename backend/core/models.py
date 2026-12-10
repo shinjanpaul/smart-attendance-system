@@ -90,8 +90,12 @@ class Task(models.Model):
     )
     title = models.CharField(max_length=255)
     description = models.TextField()
+    subject = models.ForeignKey(Subject, on_delete=models.SET_NULL, related_name='tasks', blank=True, null=True)
+    student_class = models.ForeignKey(StudentClass, on_delete=models.SET_NULL, related_name='tasks', blank=True, null=True, help_text="Optional cohort target when assigned to a class")
     assigned_by = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='tasks_assigned')
     assigned_to = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='tasks_received', blank=True, null=True, help_text="Null means assigned to all students")
+    question_paper = models.FileField(upload_to='task_papers/', blank=True, null=True)
+    max_marks = models.FloatField(default=20.0)
     deadline = models.DateTimeField()
     priority = models.CharField(max_length=20, choices=PRIORITY_CHOICES, default='MEDIUM')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
@@ -110,10 +114,13 @@ class Submission(models.Model):
     task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name='submissions')
     student = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='submissions')
     submission_file = models.FileField(upload_to='submissions/', blank=True, null=True)
+    notes = models.TextField(blank=True, default='')
     submitted_at = models.DateTimeField(auto_now_add=True)
+    evaluated_at = models.DateTimeField(blank=True, null=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
     feedback = models.TextField(blank=True, null=True)
     score = models.FloatField(blank=True, null=True)
+    allow_resubmission = models.BooleanField(default=False)
 
     def __str__(self):
         return f"Submission by {self.student.username} for '{self.task.title}'"

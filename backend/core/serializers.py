@@ -1,5 +1,31 @@
+import os
+from django.utils import timezone
 from rest_framework import serializers
 from .models import CustomUser, AttendanceLog, Task, Submission, StudentClass, Subject
+
+
+def _safe_file_url(file_field, request=None):
+    if not file_field or not getattr(file_field, 'name', ''):
+        return None
+    try:
+        url = file_field.url
+        if request and url and url.startswith('/'):
+            return request.build_absolute_uri(url)
+        return url
+    except Exception:
+        return None
+
+
+def get_target_students_queryset(task):
+    """Returns enrolled students targeted by a Task based on assigned_to, student_class, or subject."""
+    qs = CustomUser.objects.filter(role='STUDENT', is_active=True)
+    if task.assigned_to_id:
+        return qs.filter(id=task.assigned_to_id)
+    if task.student_class_id:
+        return qs.filter(student_class_id=task.student_class_id)
+    if task.subject_id and getattr(task.subject, 'student_class_id', None):
+        return qs.filter(student_class_id=task.subject.student_class_id)
+    return qs
 
 class StudentClassSerializer(serializers.ModelSerializer):
     class Meta:
@@ -122,19 +148,116 @@ class AttendanceLogSerializer(serializers.ModelSerializer):
         return f"{obj.student.first_name} {obj.student.last_name}".strip() or obj.student.username
 
 
-class TaskSerializer(serializers.ModelSerializer):
-    assigned_by_name = serializers.ReadOnlyField(source='assigned_by.username')
-    assigned_to_name = serializers.ReadOnlyField(source='assigned_to.username', default="All Students")
-
-    class Meta:
-        model = Task
-        fields = ['id', 'title', 'description', 'assigned_by', 'assigned_by_name', 'assigned_to', 'assigned_to_name', 'deadline', 'priority', 'status', 'created_at']
-
-
 class SubmissionSerializer(serializers.ModelSerializer):
     student_name = serializers.ReadOnlyField(source='student.username')
+    student_full_name = serializers.SerializerMethodField()
+    student_roll = serializers.ReadOnlyField(source='student.roll_number')
+    student_avatar = serializers.SerializerMethodField()
     task_title = serializers.ReadOnlyField(source='task.title')
+    task_max_marks = serializers.ReadOnlyField(source='task.max_marks')
+    submission_file_url = serializers.SerializerMethodField()
+    submission_file_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Submission
-        fields = ['id', 'task', 'task_title', 'student', 'student_name', 'submission_file', 'submitted_at', 'status', 'feedback', 'score']
+        fields = [
+            'id', 'task', 'task_title', 'task_max_marks',
+            'student', 'student_name', 'student_full_name', 'student_roll', 'student_avatar',
+            'submission_file', 'submission_file_url', 'submission_file_name',
+            'notes', 'submitted_at', 'evaluated_at', 'status', 'feedback', 'score', 'allow_resubmission',
+        ]
+        extra_kwargs = {
+            'student': {'required': False},
+        }
+        read_only_fields = ('submitted_at', 'evaluated_at')
+
+    def get_student_full_name(self, obj):
+        return f"{obj.student.first_name} {obj.student.last_name}".strip() or obj.student.username
+
+    def get_student_avatar(self, obj):
+        return _safe_file_url(obj.student.profile_picture, self.context.get('request'))
+
+    def get_submission_file_url(self, obj):
+        return _safe_file_url(obj.submission_file, self.context.get('request'))
+
+    def get_submission_file_name(self, obj):
+        return os.path.basename(obj.submission_file.name) if (obj.submission_file and obj.submission_file.name) else ''
+
+
+class TaskSerializer(serializers.ModelSerializer):
+    assigned_by_name = serializers.ReadOnlyField(source='assigned_by.username')
+    assigned_by_full_name = serializers.SerializerMethodField()
+    assigned_to_name = serializers.ReadOnlyField(source='assigned_to.username', default="All Students")
+    assigned_to_full_name = serializers.SerializerMethodField()
+    subject_code = serializers.ReadOnlyField(source='subject.code')
+    subject_name = serializers.ReadOnlyField(source='subject.name')
+    student_class_name = serializers.ReadOnlyField(source='student_class.name')
+    question_paper_url = serializers.SerializerMethodField()
+    question_paper_name = serializers.SerializerMethodField()
+    is_overdue = serializers.SerializerMethodField()
+    stats = serializers.SerializerMethodField()
+    my_submission = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Task
+        fields = [
+            'id', 'title', 'description',
+            'subject', 'subject_code', 'subject_name',
+            'student_class', 'student_class_name',
+            'assigned_by', 'assigned_by_name', 'assigned_by_full_name',
+            'assigned_to', 'assigned_to_name', 'assigned_to_full_name',
+            'question_paper', 'question_paper_url', 'question_paper_name',
+            'max_marks', 'deadline', 'priority', 'status', 'created_at',
+            'is_overdue', 'stats', 'my_submission',
+        ]
+        extra_kwargs = {
+            'assigned_by': {'required': False},
+        }
+
+    def get_assigned_by_full_name(self, obj):
+        if not obj.assigned_by:
+            return ''
+        return f"{obj.assigned_by.first_name} {obj.assigned_by.last_name}".strip() or obj.assigned_by.username
+
+    def get_assigned_to_full_name(self, obj):
+        if not obj.assigned_to:
+            return obj.student_class.name if obj.student_class else 'All Students'
+        return f"{obj.assigned_to.first_name} {obj.assigned_to.last_name}".strip() or obj.assigned_to.username
+
+    def get_question_paper_url(self, obj):
+        return _safe_file_url(obj.question_paper, self.context.get('request'))
+
+    def get_question_paper_name(self, obj):
+        return os.path.basename(obj.question_paper.name) if (obj.question_paper and obj.question_paper.name) else ''
+
+    def get_is_overdue(self, obj):
+        return bool(obj.deadline and obj.deadline < timezone.now() and obj.status != 'COMPLETED')
+
+    def get_stats(self, obj):
+        target_ids = set(get_target_students_queryset(obj).values_list('id', flat=True))
+        subs = list(obj.submissions.all())
+        sub_map = {s.student_id: s for s in subs if s.student_id in target_ids or not target_ids}
+        total_assigned = len(target_ids)
+        submitted_count = len(sub_map)
+        pending_eval_count = sum(1 for s in sub_map.values() if s.status == 'PENDING')
+        evaluated_count = sum(1 for s in sub_map.values() if s.status in ('APPROVED', 'REJECTED'))
+        scored = [s.score for s in sub_map.values() if s.score is not None]
+        avg_score = round(sum(scored) / len(scored), 1) if scored else None
+        return {
+            'total_assigned': total_assigned,
+            'submitted': submitted_count,
+            'not_submitted': max(0, total_assigned - submitted_count),
+            'pending_eval': pending_eval_count,
+            'evaluated': evaluated_count,
+            'avg_score': avg_score,
+        }
+
+    def get_my_submission(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated or getattr(user, 'role', '') != 'STUDENT':
+            return None
+        sub = obj.submissions.filter(student_id=user.id).first()
+        if not sub:
+            return None
+        return SubmissionSerializer(sub, context={'request': request}).data

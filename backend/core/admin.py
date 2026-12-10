@@ -177,13 +177,13 @@ class AttendanceLogAdmin(admin.ModelAdmin):
 
 @admin.register(Task)
 class TaskAdmin(admin.ModelAdmin):
-    list_display = ('title', 'assigned_by', 'assigned_to', 'priority', 'status', 'deadline', 'created_at')
-    list_filter = ('priority', 'status', 'deadline')
+    list_display = ('title', 'subject', 'student_class', 'assigned_by', 'assigned_to', 'max_marks', 'priority', 'status', 'deadline', 'created_at')
+    list_filter = ('priority', 'status', 'subject', 'student_class', 'deadline')
     search_fields = ('title', 'description', 'assigned_by__username', 'assigned_to__username')
 
 
 @admin.register(Submission)
 class SubmissionAdmin(admin.ModelAdmin):
-    list_display = ('task', 'student', 'status', 'score', 'submitted_at')
-    list_filter = ('status', 'submitted_at')
+    list_display = ('task', 'student', 'status', 'score', 'allow_resubmission', 'submitted_at', 'evaluated_at')
+    list_filter = ('status', 'allow_resubmission', 'submitted_at')
     search_fields = ('task__title', 'student__username', 'feedback')

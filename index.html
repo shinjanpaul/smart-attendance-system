@@ -440,13 +440,13 @@
     </div>
 
     <!-- Quick Actions -->
-    <div class="grid grid-cols-3 gap-2 text-center text-xs">
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
       <button onclick="navigateTo('face-id')" class="p-3 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 hover:border-primary">
         <div class="w-8 h-8 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center mx-auto mb-1">
           <span class="material-symbols-outlined text-[18px]">person_add</span>
         </div>
         <div class="font-bold">Face IDs</div>
-        <div class="text-[10px] text-amber-800">4 Enrolled</div>
+        <div class="text-[10px] text-amber-800">Enrolled</div>
       </button>
       <button onclick="navigateTo('attendance-review')" class="p-3 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 hover:border-primary">
         <div class="w-8 h-8 rounded-full bg-indigo-100 text-primary flex items-center justify-center mx-auto mb-1">
@@ -461,6 +461,13 @@
         </div>
         <div class="font-bold">History</div>
         <div class="text-[10px] text-emerald-800" id="faculty-history-count-badge">0 Sessions</div>
+      </button>
+      <button onclick="openTasksHome()" class="p-3 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 hover:border-primary">
+        <div class="w-8 h-8 rounded-full bg-primary-fixed text-primary flex items-center justify-center mx-auto mb-1">
+          <span class="material-symbols-outlined text-[18px]">assignment</span>
+        </div>
+        <div class="font-bold">Tasks</div>
+        <div class="text-[10px] text-primary font-semibold" id="faculty-tasks-badge">0 Assignments</div>
       </button>
     </div>
   </section>
@@ -553,6 +560,23 @@
       </div>
     </div>
 
+    <!-- Student Productivity / Assignments Quick Card -->
+    <div class="p-4 rounded-2xl bg-surface-container-lowest shadow-sm border border-outline-variant/30 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-[20px]">assignment</span>
+        </div>
+        <div class="min-w-0">
+          <div class="font-bold text-xs text-on-surface">My Tasks &amp; Assignments</div>
+          <div class="text-[10px] text-secondary truncate" id="student-tasks-summary-text">View deadlines, submit files &amp; check marks</div>
+        </div>
+      </div>
+      <button onclick="openTasksHome()" class="px-3 py-2 rounded-xl bg-primary text-white font-bold text-[11px] shadow-sm hover:bg-primary-container active:scale-95 transition-all shrink-0 flex items-center gap-1">
+        <span>Open</span>
+        <span class="material-symbols-outlined text-[14px]">arrow_forward</span>
+      </button>
+    </div>
+
     <!-- Quick Link to Full Log -->
     <button onclick="navigateTo('history')" class="w-full py-3 rounded-xl bg-surface-container-lowest border border-outline-variant/30 hover:border-primary text-primary font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all">
       <span class="material-symbols-outlined text-[18px]">history</span>
@@ -619,6 +643,20 @@
         <div class="text-[10px] text-emerald-600 font-semibold">• 128-D Enrolled</div>
       </div>
     </div>
+
+    <!-- Admin Quick Productivity Bar -->
+    <button onclick="openTasksHome()" class="w-full p-3 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 hover:border-primary flex items-center justify-between text-xs shadow-sm transition-all">
+      <span class="flex items-center gap-2 font-bold text-on-surface">
+        <span class="w-8 h-8 rounded-xl bg-primary-fixed text-primary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]">assignment</span>
+        </span>
+        <span>Tasks, Assignments &amp; Grading</span>
+      </span>
+      <span class="text-primary font-bold flex items-center gap-1">
+        <span id="admin-tasks-badge">Open</span>
+        <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
+      </span>
+    </button>
 
     <!-- Administrative Mode Switch: Teachers vs Students -->
     <div class="flex items-center justify-between border-b border-outline-variant/30 pb-2">
@@ -1132,6 +1170,643 @@
     </div>
   </section>
 
+  <!-- SCREEN 7 (PRODUCTIVITY 1): TEACHER TASKS & ASSIGNMENTS -->
+  <section id="screen-tasks-teacher" class="screen hidden flex-col w-full max-w-4xl mx-auto p-4 pt-20 pb-28 space-y-4">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <button onclick="navigateTo('dashboard')" class="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-secondary hover:text-on-surface">
+            <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+          </button>
+          <h1 class="font-bold text-xl text-on-surface">Tasks &amp; Assignments</h1>
+        </div>
+        <p class="text-xs text-secondary mt-1">Manage coursework, track submissions, and grade student work.</p>
+      </div>
+      <button onclick="openCreateTaskScreen()" class="inline-flex items-center justify-center gap-1.5 bg-primary hover:bg-primary-container text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md active:scale-95 transition-all shrink-0">
+        <span class="material-symbols-outlined text-[18px]">add</span>
+        <span>Create Assignment</span>
+      </button>
+    </div>
+
+    <div id="teacher-tasks-filter-bar" class="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
+      <button onclick="setTeacherTaskFilter('all')" data-filter="all" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-bold bg-primary text-white shadow-sm whitespace-nowrap">All (0)</button>
+      <button onclick="setTeacherTaskFilter('active')" data-filter="active" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Active (0)</button>
+      <button onclick="setTeacherTaskFilter('needs-eval')" data-filter="needs-eval" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Needs Eval (0)</button>
+      <button onclick="setTeacherTaskFilter('closed')" data-filter="closed" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Closed (0)</button>
+    </div>
+
+    <div id="teacher-tasks-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <!-- Populated dynamically -->
+    </div>
+  </section>
+
+  <!-- SCREEN 8 (PRODUCTIVITY 2): CREATE ASSIGNMENT -->
+  <section id="screen-task-create" class="screen hidden flex-col w-full max-w-lg mx-auto p-4 pt-20 pb-28 space-y-4">
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <button onclick="navigateTo('tasks-teacher')" class="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-secondary hover:text-on-surface">
+          <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+        </button>
+        <h1 class="font-bold text-lg text-on-surface">Create Assignment</h1>
+      </div>
+      <span class="px-2.5 py-1 rounded-full bg-primary-fixed text-primary font-bold text-[10px]">VeriFace Tasks</span>
+    </div>
+
+    <!-- Section 1: Core Details -->
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-3 text-xs">
+      <div class="flex items-center gap-2 font-bold text-sm text-on-surface">
+        <span class="material-symbols-outlined text-primary text-[18px]">assignment</span>
+        <span>Assignment Details</span>
+      </div>
+      <div>
+        <label class="font-semibold text-secondary">Assignment Title *</label>
+        <input id="task-create-title" type="text" placeholder="e.g., Assignment 3: Distributed Deadlock Detection" class="w-full mt-1 p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20" />
+      </div>
+      <div>
+        <label class="font-semibold text-secondary">Description &amp; Guidelines *</label>
+        <textarea id="task-create-desc" rows="3" placeholder="Provide clear instructions, deliverables, and grading guidelines..." class="w-full mt-1 p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20 resize-none"></textarea>
+      </div>
+      <div>
+        <label class="font-semibold text-secondary">Subject</label>
+        <select id="task-create-subject" class="w-full mt-1 p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20"></select>
+      </div>
+    </div>
+
+    <!-- Section 2: Deadline, Marks & Priority -->
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-3 text-xs">
+      <div class="flex items-center gap-2 font-bold text-sm text-on-surface">
+        <span class="material-symbols-outlined text-primary text-[18px]">schedule</span>
+        <span>Deadline, Marks &amp; Priority</span>
+      </div>
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label class="font-semibold text-secondary">Due Date *</label>
+          <input id="task-create-date" type="date" class="w-full mt-1 p-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface" />
+        </div>
+        <div>
+          <label class="font-semibold text-secondary">Due Time *</label>
+          <input id="task-create-time" type="time" value="23:59" class="w-full mt-1 p-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface" />
+        </div>
+        <div>
+          <label class="font-semibold text-secondary">Max Marks</label>
+          <input id="task-create-max-marks" type="number" min="1" value="20" class="w-full mt-1 p-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface" />
+        </div>
+      </div>
+      <div>
+        <span class="font-semibold text-secondary block mb-1">Priority</span>
+        <div class="grid grid-cols-3 gap-1.5 bg-surface-container-low p-1 rounded-xl">
+          <button type="button" onclick="selectTaskPriority('LOW')" data-priority="LOW" class="task-priority-btn py-2 rounded-lg font-bold text-secondary">Low</button>
+          <button type="button" onclick="selectTaskPriority('MEDIUM')" data-priority="MEDIUM" class="task-priority-btn py-2 rounded-lg font-bold bg-surface-container-lowest text-primary shadow-sm">Medium</button>
+          <button type="button" onclick="selectTaskPriority('HIGH')" data-priority="HIGH" class="task-priority-btn py-2 rounded-lg font-bold text-secondary">High</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 3: Assign To -->
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2.5 text-xs">
+      <div class="flex items-center gap-2 font-bold text-sm text-on-surface">
+        <span class="material-symbols-outlined text-primary text-[18px]">group</span>
+        <span>Assign To</span>
+      </div>
+      <div class="space-y-2">
+        <button type="button" onclick="selectTaskAssignMode('all')" data-assign="all" class="task-assign-btn w-full flex items-center justify-between p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-left">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-secondary text-[18px]">groups</span>
+            <div>
+              <div class="font-bold text-on-surface">All Students</div>
+              <div class="text-[10px] text-secondary">Entire enrolled student directory</div>
+            </div>
+          </div>
+          <span class="assign-radio w-4 h-4 rounded-full border-2 border-outline-variant"></span>
+        </button>
+        <button type="button" onclick="selectTaskAssignMode('cohort')" data-assign="cohort" class="task-assign-btn w-full flex items-center justify-between p-2.5 rounded-xl border-2 border-primary bg-primary-fixed/40 text-left">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-primary text-[18px]">school</span>
+            <div>
+              <div class="font-bold text-on-primary-fixed">Specific Class / Cohort</div>
+              <div class="text-[10px] text-primary">Target a selected batch</div>
+            </div>
+          </div>
+          <span class="assign-radio w-4 h-4 rounded-full border-2 border-primary bg-primary"></span>
+        </button>
+        <div id="task-assign-class-wrap" class="pl-2">
+          <select id="task-assign-class" class="w-full p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface"></select>
+        </div>
+        <button type="button" onclick="selectTaskAssignMode('individual')" data-assign="individual" class="task-assign-btn w-full flex items-center justify-between p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-left">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-secondary text-[18px]">person</span>
+            <div>
+              <div class="font-bold text-on-surface">Individual Student</div>
+              <div class="text-[10px] text-secondary">Assign to one specific roll number</div>
+            </div>
+          </div>
+          <span class="assign-radio w-4 h-4 rounded-full border-2 border-outline-variant"></span>
+        </button>
+        <div id="task-assign-student-wrap" class="hidden pl-2">
+          <select id="task-assign-student" class="w-full p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface"></select>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 4: Question Paper PDF (Optional) -->
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2.5 text-xs">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2 font-bold text-sm text-on-surface">
+          <span class="material-symbols-outlined text-primary text-[18px]">picture_as_pdf</span>
+          <span>Question Paper (PDF / File)</span>
+        </div>
+        <span class="text-[10px] text-secondary font-semibold">Optional</span>
+      </div>
+      <input id="task-paper-input" type="file" accept=".pdf,.doc,.docx,image/*" class="hidden" onchange="handleTaskPaperSelected(this.files)" />
+      <button type="button" onclick="document.getElementById('task-paper-input').click()" class="w-full p-4 rounded-xl border-2 border-dashed border-outline-variant/60 bg-surface-container-low/60 hover:border-primary flex flex-col items-center gap-1 text-center">
+        <span class="material-symbols-outlined text-primary text-[24px]">upload_file</span>
+        <span class="font-bold text-on-surface">Tap to attach Question Paper (Max 25MB)</span>
+        <span class="text-[10px] text-secondary">Stored securely in Private Supabase Storage</span>
+      </button>
+      <div id="task-paper-preview" class="hidden flex items-center justify-between p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="material-symbols-outlined text-error text-[20px]">description</span>
+          <span id="task-paper-name" class="font-bold text-on-surface truncate">paper.pdf</span>
+        </div>
+        <button type="button" onclick="clearTaskPaperFile()" class="text-secondary hover:text-error px-1">✕</button>
+      </div>
+    </div>
+
+    <button id="btn-publish-task" type="button" onclick="publishNewTask()" class="w-full py-3.5 rounded-xl bg-primary hover:bg-primary-container text-white font-bold text-xs shadow-lg active:scale-95 transition-all flex items-center justify-center gap-2">
+      <span class="material-symbols-outlined text-[18px]">publish</span>
+      <span id="btn-publish-task-label">Publish Assignment</span>
+    </button>
+  </section>
+
+  <!-- SCREEN 9 (PRODUCTIVITY 4): TEACHER ASSIGNMENT DETAIL -->
+  <section id="screen-task-detail-teacher" class="screen hidden flex-col w-full max-w-3xl mx-auto p-4 pt-20 pb-28 space-y-4">
+    <div class="flex items-center justify-between">
+      <button onclick="navigateTo('tasks-teacher')" class="inline-flex items-center gap-1 text-xs font-bold text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+        <span>Back to Tasks</span>
+      </button>
+      <div class="flex items-center gap-2">
+        <button id="td-close-btn" onclick="toggleTeacherTaskStatus()" class="px-2.5 py-1 rounded-lg bg-surface-container text-xs font-bold text-on-surface">Mark Closed</button>
+        <button id="td-delete-btn" onclick="deleteCurrentTeacherTask()" class="px-2.5 py-1 rounded-lg bg-error-container text-error text-xs font-bold">Delete</button>
+      </div>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <span id="td-subject-pill" class="px-2.5 py-1 rounded-full bg-primary-fixed text-primary font-bold text-[10px]">IT801</span>
+        <span id="td-priority-pill" class="px-2.5 py-1 rounded-full bg-error-container text-on-error-container font-bold text-[10px]">HIGH</span>
+      </div>
+      <h1 id="td-title" class="font-bold text-xl text-on-surface">Assignment Title</h1>
+      <p id="td-desc" class="text-xs text-secondary leading-relaxed"></p>
+      <div class="flex items-center gap-1.5 text-xs text-secondary pt-1">
+        <span class="material-symbols-outlined text-[16px] text-primary">schedule</span>
+        <span>Deadline: <strong id="td-deadline" class="text-on-surface">—</strong></span>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <!-- Question Paper PDF Card -->
+      <div id="td-paper-card" class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 flex flex-col justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-11 h-11 rounded-xl bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined text-[22px]">picture_as_pdf</span>
+          </div>
+          <div class="min-w-0">
+            <div class="text-[10px] font-bold text-secondary uppercase">Question Paper</div>
+            <div id="td-paper-name" class="font-bold text-xs text-on-surface truncate">None attached</div>
+          </div>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" onclick="openCurrentTaskPaper()" class="flex-1 py-2 rounded-xl bg-primary-fixed text-primary font-bold text-xs flex items-center justify-center gap-1">
+            <span class="material-symbols-outlined text-[16px]">open_in_new</span>
+            <span>Open / Download</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Cohort Progress -->
+      <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 flex flex-col justify-between gap-2">
+        <div class="flex justify-between text-xs">
+          <span class="text-[10px] font-bold text-secondary uppercase">Cohort Progress</span>
+          <span id="td-progress-pct" class="font-bold text-primary">0% submitted</span>
+        </div>
+        <div id="td-cohort-name" class="font-bold text-sm text-on-surface">All Students</div>
+        <div class="w-full h-2.5 bg-surface-container rounded-full overflow-hidden">
+          <div id="td-progress-bar" class="h-full bg-primary rounded-full transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <div class="flex justify-between text-[11px] text-secondary">
+          <span id="td-progress-fraction">0 of 0 students</span>
+          <span id="td-progress-remaining">0 remaining</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+      <div class="bg-surface-container-lowest rounded-2xl p-3 border border-outline-variant/30">
+        <div class="text-[11px] text-secondary font-semibold">Total Assigned</div>
+        <div id="td-stat-total" class="font-extrabold text-2xl text-on-surface mt-1">0</div>
+      </div>
+      <div class="bg-surface-container-lowest rounded-2xl p-3 border border-outline-variant/30">
+        <div class="text-[11px] text-secondary font-semibold">Submitted</div>
+        <div id="td-stat-submitted" class="font-extrabold text-2xl text-primary mt-1">0</div>
+      </div>
+      <div class="bg-surface-container-lowest rounded-2xl p-3 border border-outline-variant/30">
+        <div class="text-[11px] text-secondary font-semibold">Not Submitted</div>
+        <div id="td-stat-not-submitted" class="font-extrabold text-2xl text-error mt-1">0</div>
+      </div>
+      <div class="bg-surface-container-lowest rounded-2xl p-3 border border-outline-variant/30">
+        <div class="text-[11px] text-secondary font-semibold">Awaiting Eval</div>
+        <div id="td-stat-pending" class="font-extrabold text-2xl text-tertiary mt-1">0</div>
+      </div>
+    </div>
+
+    <button id="td-view-subs-btn" onclick="openTeacherSubmissionsForCurrentTask()" class="w-full py-3.5 rounded-xl bg-primary hover:bg-primary-container text-white font-bold text-xs shadow-lg flex items-center justify-center gap-2">
+      <span>View Student Submissions</span>
+      <span class="material-symbols-outlined text-[18px]">arrow_forward</span>
+    </button>
+  </section>
+
+  <!-- SCREEN 10 (PRODUCTIVITY 3): TEACHER STUDENT SUBMISSIONS ROSTER -->
+  <section id="screen-task-submissions" class="screen hidden flex-col w-full max-w-4xl mx-auto p-4 pt-20 pb-28 space-y-4">
+    <div class="flex items-center justify-between">
+      <button onclick="openTeacherTaskDetail(activeTaskObj?.id)" class="inline-flex items-center gap-1 text-xs font-bold text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+        <span>Assignment Detail</span>
+      </button>
+      <span id="sub-task-subject-pill" class="px-2.5 py-1 rounded-full bg-primary-fixed text-primary font-bold text-[10px]">Course</span>
+    </div>
+
+    <div>
+      <h1 class="font-bold text-xl text-on-surface">Student Submissions</h1>
+      <p class="text-xs text-secondary">Assignment: <span id="sub-task-title" class="font-bold text-on-surface">—</span></p>
+    </div>
+
+    <div class="grid grid-cols-3 gap-2 text-center">
+      <div class="bg-surface-container-lowest rounded-xl p-3 border border-outline-variant/30">
+        <div class="text-[10px] text-secondary font-semibold">Total Roster</div>
+        <div id="sub-stat-total" class="font-extrabold text-lg text-on-surface">0</div>
+      </div>
+      <div class="bg-surface-container-lowest rounded-xl p-3 border border-outline-variant/30">
+        <div class="text-[10px] text-secondary font-semibold">Pending Eval</div>
+        <div id="sub-stat-pending" class="font-extrabold text-lg text-primary">0</div>
+      </div>
+      <div class="bg-surface-container-lowest rounded-xl p-3 border border-outline-variant/30">
+        <div class="text-[10px] text-secondary font-semibold">Avg Score</div>
+        <div id="sub-stat-avg" class="font-extrabold text-lg text-tertiary">—</div>
+      </div>
+    </div>
+
+    <div class="relative">
+      <span class="material-symbols-outlined absolute left-3 top-2.5 text-[18px] text-secondary">search</span>
+      <input id="sub-search-input" oninput="renderTeacherSubmissionsList()" type="text" placeholder="Search by student name or roll number..." class="w-full pl-9 pr-4 py-2.5 bg-surface-container-lowest rounded-xl text-xs border border-outline-variant/40 focus:outline-none focus:ring-2 focus:ring-primary/20" />
+    </div>
+
+    <div id="sub-filter-tabs" class="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
+      <button onclick="setSubmissionFilter('all')" data-filter="all" class="sub-filter-tab px-3.5 py-1.5 rounded-full font-bold bg-primary text-white whitespace-nowrap">All</button>
+      <button onclick="setSubmissionFilter('pending')" data-filter="pending" class="sub-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Pending Eval</button>
+      <button onclick="setSubmissionFilter('evaluated')" data-filter="evaluated" class="sub-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Evaluated</button>
+      <button onclick="setSubmissionFilter('not-submitted')" data-filter="not-submitted" class="sub-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Not Submitted</button>
+    </div>
+
+    <div id="teacher-submissions-list" class="space-y-2.5"></div>
+    <div id="sub-empty-state" class="hidden text-center py-8 bg-surface-container-lowest rounded-2xl border border-outline-variant/30 text-xs text-secondary">
+      No matching students found.
+    </div>
+  </section>
+
+  <!-- SCREEN 11 (PRODUCTIVITY 5): EVALUATE SUBMISSION & PUBLISH MARKS -->
+  <section id="screen-task-evaluate" class="screen hidden flex-col w-full max-w-2xl mx-auto p-4 pt-20 pb-28 space-y-4">
+    <div class="flex items-center justify-between">
+      <button id="eval-back-btn" onclick="navigateTo('task-submissions')" class="inline-flex items-center gap-1 text-xs font-bold text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+        <span>Back to Roster</span>
+      </button>
+      <span id="eval-status-pill" class="px-2.5 py-1 rounded-full bg-primary-fixed text-primary font-bold text-[10px]">Pending Review</span>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div id="eval-avatar-box" class="w-12 h-12 rounded-full bg-primary-fixed text-primary font-bold flex items-center justify-center shrink-0 overflow-hidden"></div>
+        <div class="min-w-0">
+          <div id="eval-student-name" class="font-bold text-sm text-on-surface truncate">Student</div>
+          <div id="eval-submitted-at" class="text-[11px] text-secondary">Submitted —</div>
+        </div>
+      </div>
+      <span id="eval-task-pill" class="px-2.5 py-1 rounded-full bg-surface-container-low text-secondary font-semibold text-[10px] shrink-0">Assignment</span>
+    </div>
+
+    <div id="eval-file-card" class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-[20px]">picture_as_pdf</span>
+        </div>
+        <div class="min-w-0">
+          <div class="text-[10px] text-secondary font-bold uppercase">Answer File</div>
+          <div id="eval-file-name" class="font-bold text-xs text-on-surface truncate">submission.pdf</div>
+        </div>
+      </div>
+      <button type="button" onclick="openEvaluatedSubmissionFile()" class="px-3 py-2 rounded-xl bg-primary-fixed text-primary font-bold text-xs shrink-0 flex items-center gap-1">
+        <span class="material-symbols-outlined text-[15px]">open_in_new</span>
+        <span>Open / Download</span>
+      </button>
+    </div>
+
+    <div id="eval-notes-box" class="hidden bg-surface-container-lowest rounded-2xl p-3.5 border border-outline-variant/30 text-xs">
+      <div class="text-[10px] font-bold text-secondary uppercase mb-1">Student Notes</div>
+      <p id="eval-notes-text" class="text-on-surface"></p>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-3 text-xs">
+      <div class="flex items-center justify-between border-b border-outline-variant/20 pb-2">
+        <span class="font-bold text-sm text-on-surface">Evaluation &amp; Grading</span>
+        <span id="eval-score-badge" class="px-2.5 py-1 rounded-full bg-primary-fixed text-primary font-bold text-[11px]">0% • Grade F</span>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-semibold text-secondary">Marks Obtained</label>
+          <input id="eval-marks-obtained" type="number" step="0.5" min="0" oninput="updateEvalScoreBadge()" class="w-full mt-1 p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low font-bold text-on-surface" />
+        </div>
+        <div>
+          <label class="font-semibold text-secondary">Maximum Marks</label>
+          <input id="eval-max-marks" type="number" readonly class="w-full mt-1 p-2.5 rounded-xl border border-outline-variant/30 bg-surface-container text-secondary font-bold" />
+        </div>
+      </div>
+
+      <div>
+        <label class="font-semibold text-secondary">Teacher Feedback</label>
+        <textarea id="eval-feedback" rows="3" placeholder="Constructive feedback for the student..." class="w-full mt-1 p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface resize-y"></textarea>
+      </div>
+
+      <div>
+        <span class="font-semibold text-secondary block mb-1">Decision</span>
+        <div class="grid grid-cols-2 gap-1.5 bg-surface-container-low p-1 rounded-xl">
+          <button type="button" id="eval-btn-approve" onclick="setEvalDecision('APPROVED')" class="py-2 rounded-lg font-bold bg-surface-container-lowest text-primary shadow-sm flex items-center justify-center gap-1">
+            <span class="material-symbols-outlined text-[15px]">check_circle</span>
+            <span>Approve &amp; Grade</span>
+          </button>
+          <button type="button" id="eval-btn-reject" onclick="setEvalDecision('REJECTED')" class="py-2 rounded-lg font-bold text-secondary flex items-center justify-center gap-1">
+            <span class="material-symbols-outlined text-[15px]">cancel</span>
+            <span>Reject / Resubmit</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between p-3 rounded-xl bg-surface-container-low border border-outline-variant/30">
+        <div>
+          <div class="font-bold text-on-surface">Allow Resubmission</div>
+          <div class="text-[10px] text-secondary">Let student upload an updated answer file</div>
+        </div>
+        <button type="button" id="eval-resubmit-toggle" onclick="toggleEvalResubmission()" class="w-11 h-6 rounded-full bg-outline-variant flex items-center px-0.5 transition-colors">
+          <span id="eval-resubmit-knob" class="w-5 h-5 rounded-full bg-white shadow transform translate-x-0 transition-transform"></span>
+        </button>
+      </div>
+
+      <button id="eval-publish-btn" type="button" onclick="publishEvaluation()" class="w-full py-3 rounded-xl bg-primary hover:bg-primary-container text-white font-bold shadow-md flex items-center justify-center gap-1.5">
+        <span class="material-symbols-outlined text-[18px]">publish</span>
+        <span>Publish Result</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- SCREEN 12 (PRODUCTIVITY 6): STUDENT MY ASSIGNMENTS -->
+  <section id="screen-tasks-student" class="screen hidden flex-col w-full max-w-4xl mx-auto p-4 pt-20 pb-24 space-y-4">
+    <div class="flex items-center justify-between">
+      <button onclick="navigateTo('dashboard')" class="inline-flex items-center gap-1 text-xs font-bold text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+        <span>Student Portal</span>
+      </button>
+      <span class="px-2.5 py-1 rounded-full bg-primary-fixed text-primary font-bold text-[10px]">My Assignments</span>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 flex items-center gap-3">
+      <div id="stu-tasks-initials" class="w-11 h-11 rounded-full bg-primary text-white font-bold flex items-center justify-center shrink-0">ST</div>
+      <div>
+        <h1 class="font-bold text-base text-on-surface">My Assignments</h1>
+        <p id="stu-tasks-meta" class="text-xs text-secondary">Student Roster</p>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+      <div class="bg-surface-container-lowest rounded-xl p-3 border border-outline-variant/30 flex items-center justify-between">
+        <div><div class="text-[10px] text-secondary font-semibold">Pending</div><div id="stu-stat-pending" class="font-extrabold text-xl text-on-surface">0</div></div>
+        <span class="material-symbols-outlined text-secondary">pending_actions</span>
+      </div>
+      <div class="bg-surface-container-lowest rounded-xl p-3 border border-outline-variant/30 flex items-center justify-between">
+        <div><div class="text-[10px] text-secondary font-semibold">Submitted</div><div id="stu-stat-submitted" class="font-extrabold text-xl text-tertiary">0</div></div>
+        <span class="material-symbols-outlined text-tertiary">upload_file</span>
+      </div>
+      <div class="bg-surface-container-lowest rounded-xl p-3 border border-outline-variant/30 flex items-center justify-between">
+        <div><div class="text-[10px] text-secondary font-semibold">Evaluated</div><div id="stu-stat-evaluated" class="font-extrabold text-xl text-primary">0</div></div>
+        <span class="material-symbols-outlined text-primary">task_alt</span>
+      </div>
+      <div class="bg-surface-container-lowest rounded-xl p-3 border border-outline-variant/30 flex items-center justify-between">
+        <div><div class="text-[10px] text-secondary font-semibold">Overdue</div><div id="stu-stat-overdue" class="font-extrabold text-xl text-error">0</div></div>
+        <span class="material-symbols-outlined text-error">warning</span>
+      </div>
+    </div>
+
+    <div id="stu-tasks-filter-tabs" class="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
+      <button onclick="setStudentTaskFilter('all')" data-filter="all" class="st-filter-tab px-3.5 py-1.5 rounded-xl font-bold bg-primary text-white whitespace-nowrap">All</button>
+      <button onclick="setStudentTaskFilter('pending')" data-filter="pending" class="st-filter-tab px-3.5 py-1.5 rounded-xl font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Pending</button>
+      <button onclick="setStudentTaskFilter('submitted')" data-filter="submitted" class="st-filter-tab px-3.5 py-1.5 rounded-xl font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Submitted</button>
+      <button onclick="setStudentTaskFilter('evaluated')" data-filter="evaluated" class="st-filter-tab px-3.5 py-1.5 rounded-xl font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Evaluated</button>
+    </div>
+
+    <div id="student-tasks-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+  </section>
+
+  <!-- SCREEN 13 (PRODUCTIVITY 7): STUDENT ASSIGNMENT DETAIL -->
+  <section id="screen-task-detail-student" class="screen hidden flex-col w-full max-w-2xl mx-auto p-4 pt-20 pb-24 space-y-4">
+    <div class="flex items-center justify-between">
+      <button onclick="navigateTo('tasks-student')" class="inline-flex items-center gap-1 text-xs font-bold text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+        <span>Back to Tasks</span>
+      </button>
+      <span id="sd-status-pill" class="px-2.5 py-1 rounded-full bg-error-container text-on-error-container font-bold text-[10px]">Not Submitted</span>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-3">
+      <h1 id="sd-title" class="font-bold text-xl text-on-surface">Assignment</h1>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-outline-variant/20 text-xs">
+        <div><div class="text-[10px] text-secondary">Subject</div><div id="sd-subject" class="font-bold text-on-surface">—</div></div>
+        <div><div class="text-[10px] text-secondary">Instructor</div><div id="sd-instructor" class="font-bold text-on-surface">—</div></div>
+        <div><div class="text-[10px] text-secondary">Deadline</div><div id="sd-deadline" class="font-bold text-on-surface">—</div></div>
+      </div>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2">
+      <div class="flex items-center gap-1.5 font-bold text-sm text-on-surface">
+        <span class="material-symbols-outlined text-primary text-[18px]">description</span>
+        <span>Assignment Instructions</span>
+      </div>
+      <p id="sd-instructions" class="text-xs text-secondary leading-relaxed whitespace-pre-line"></p>
+    </div>
+
+    <div id="sd-paper-section" class="hidden bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <span class="font-bold text-sm text-on-surface flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-primary text-[18px]">picture_as_pdf</span>
+          <span>Question Paper</span>
+        </span>
+        <span id="sd-paper-name" class="text-[11px] font-semibold text-secondary truncate max-w-[180px]">file.pdf</span>
+      </div>
+      <button type="button" onclick="openCurrentTaskPaper()" class="w-full py-2.5 rounded-xl bg-primary-fixed text-primary font-bold text-xs flex items-center justify-center gap-1.5">
+        <span class="material-symbols-outlined text-[16px]">download</span>
+        <span>Open / Download Question Paper</span>
+      </button>
+    </div>
+
+    <button id="sd-primary-cta-btn" type="button" onclick="handleStudentDetailPrimaryAction()" class="w-full py-3.5 rounded-xl bg-primary hover:bg-primary-container text-white font-bold text-xs shadow-lg flex items-center justify-center gap-2">
+      <span class="material-symbols-outlined text-[18px]">upload_file</span>
+      <span id="sd-primary-cta-label">Upload Completed Assignment</span>
+    </button>
+  </section>
+
+  <!-- SCREEN 14 (PRODUCTIVITY 8): UPLOAD COMPLETED ASSIGNMENT -->
+  <section id="screen-task-upload" class="screen hidden flex-col w-full max-w-lg mx-auto p-4 pt-20 pb-24 space-y-4">
+    <div class="flex items-center justify-between">
+      <button onclick="openStudentTaskDetail(activeTaskObj?.id)" class="inline-flex items-center gap-1 text-xs font-bold text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+        <span>Back</span>
+      </button>
+      <span class="px-2.5 py-1 rounded-full bg-surface-container-low text-secondary font-bold text-[10px]">Student Submission</span>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 flex items-center justify-between gap-2">
+      <div class="min-w-0">
+        <div class="text-[10px] font-bold text-primary uppercase">Active Assignment</div>
+        <div id="su-banner-title" class="font-bold text-sm text-on-surface truncate">Assignment</div>
+      </div>
+      <span id="su-status-pill" class="px-2.5 py-1 rounded-full bg-tertiary-fixed text-on-tertiary-fixed-variant font-bold text-[10px] shrink-0">Pending</span>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-3 text-xs">
+      <input id="su-file-input" type="file" accept=".pdf,.doc,.docx,image/*" class="hidden" onchange="handleStudentAnswerFileSelected(this.files)" />
+      <div id="su-dropzone" onclick="document.getElementById('su-file-input').click()" class="p-6 rounded-2xl border-2 border-dashed border-outline-variant bg-surface-container-low/60 hover:border-primary text-center cursor-pointer space-y-2">
+        <div class="w-12 h-12 rounded-full bg-primary-fixed text-primary flex items-center justify-center mx-auto">
+          <span class="material-symbols-outlined text-[24px]">cloud_upload</span>
+        </div>
+        <div class="font-bold text-on-surface">Tap to select your Completed Answer File</div>
+        <div class="text-[10px] text-secondary">PDF, DOC/DOCX, or Images (Max 25MB)</div>
+      </div>
+
+      <div id="su-staged-card" class="hidden flex items-center justify-between p-3 rounded-xl bg-surface-container-low border border-outline-variant/40">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="material-symbols-outlined text-primary text-[20px]">picture_as_pdf</span>
+          <span id="su-staged-name" class="font-bold text-on-surface truncate">answer.pdf</span>
+        </div>
+        <button type="button" onclick="clearStudentAnswerFile()" class="text-secondary hover:text-error px-1">✕</button>
+      </div>
+
+      <div>
+        <label class="font-semibold text-secondary">Student Notes (Optional)</label>
+        <textarea id="su-notes" rows="3" placeholder="Add context for your instructor..." class="w-full mt-1 p-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface resize-y"></textarea>
+      </div>
+
+      <button id="su-submit-btn" type="button" onclick="submitStudentAssignment()" class="w-full py-3 rounded-xl bg-primary hover:bg-primary-container text-white font-bold shadow-md flex items-center justify-center gap-1.5">
+        <span class="material-symbols-outlined text-[18px]">send</span>
+        <span id="su-submit-label">Submit Assignment</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- SCREEN 15 (PRODUCTIVITY 9): ASSIGNMENT SUBMITTED CONFIRMATION -->
+  <section id="screen-task-submitted" class="screen hidden flex-col w-full max-w-md mx-auto p-4 pt-20 pb-24">
+    <div class="bg-surface-container-lowest rounded-2xl p-6 shadow-md border border-outline-variant/30 flex flex-col items-center text-center space-y-4">
+      <div class="w-16 h-16 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
+        <span class="material-symbols-outlined text-4xl">check_circle</span>
+      </div>
+      <div>
+        <h1 class="font-bold text-xl text-on-surface">Assignment Submitted!</h1>
+        <p id="sc-submitted-at" class="text-xs text-secondary mt-1">Submitted just now</p>
+      </div>
+      <span class="px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold text-xs">Submitted – Pending Evaluation</span>
+
+      <div class="w-full bg-surface-container-low rounded-xl p-4 text-left border border-outline-variant/30 space-y-2 text-xs">
+        <div><div class="text-[10px] text-secondary">Assignment Title</div><div id="sc-task-title" class="font-bold text-on-surface">—</div></div>
+        <div class="pt-2 border-t border-outline-variant/30"><div class="text-[10px] text-secondary">Subject</div><div id="sc-task-subject" class="font-semibold text-on-surface">—</div></div>
+        <div class="pt-2 border-t border-outline-variant/30"><div class="text-[10px] text-secondary">Completed Answer File</div><div id="sc-file-name" class="font-bold text-primary truncate">—</div></div>
+      </div>
+
+      <div class="w-full flex flex-col sm:flex-row gap-2">
+        <button type="button" onclick="navigateTo('tasks-student')" class="flex-1 py-3 rounded-xl bg-primary text-white font-bold text-xs flex items-center justify-center gap-1">
+          <span class="material-symbols-outlined text-[16px]">arrow_back</span>
+          <span>Back to My Assignments</span>
+        </button>
+        <button type="button" onclick="openSubmittedConfirmationFile()" class="flex-1 py-3 rounded-xl bg-surface-container text-on-surface font-bold text-xs flex items-center justify-center gap-1">
+          <span class="material-symbols-outlined text-[16px]">visibility</span>
+          <span>View Submission</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCREEN 16 (PRODUCTIVITY 10): STUDENT RESULTS & FEEDBACK -->
+  <section id="screen-task-result" class="screen hidden flex-col w-full max-w-3xl mx-auto p-4 pt-20 pb-24 space-y-4">
+    <div class="flex items-center justify-between">
+      <button onclick="navigateTo('tasks-student')" class="inline-flex items-center gap-1 text-xs font-bold text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+        <span>Back to Tasks</span>
+      </button>
+      <span id="sr-sub-id" class="text-[11px] font-mono text-secondary">Submission</span>
+    </div>
+
+    <!-- Prominent Marks Card -->
+    <div class="bg-surface-container-lowest rounded-2xl p-5 shadow-sm border border-outline-variant/30 space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-[10px] font-bold text-secondary uppercase tracking-wider">Final Score</span>
+        <span id="sr-status-pill" class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[10px]">Evaluated</span>
+      </div>
+      <div class="flex items-baseline justify-between">
+        <div>
+          <span id="sr-score-val" class="font-extrabold text-4xl text-on-surface">—</span>
+          <span id="sr-score-max" class="text-base font-bold text-secondary">/ 20</span>
+        </div>
+        <span id="sr-score-pct" class="px-3 py-1 rounded-xl bg-primary-fixed text-primary font-bold text-xs">—%</span>
+      </div>
+      <div class="w-full h-2.5 bg-surface-container rounded-full overflow-hidden">
+        <div id="sr-score-bar" class="h-full bg-primary rounded-full transition-all duration-500" style="width: 0%"></div>
+      </div>
+      <p id="sr-score-caption" class="text-xs text-secondary"></p>
+      <button id="sr-resubmit-btn" type="button" onclick="openUploadForActiveTask()" class="hidden w-full py-2.5 rounded-xl bg-error-container text-on-error-container font-bold text-xs">Resubmit Updated Assignment</button>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2 text-xs">
+      <div id="sr-subject" class="text-[10px] font-bold text-primary uppercase">Course</div>
+      <h1 id="sr-title" class="font-bold text-lg text-on-surface">Assignment</h1>
+      <div class="flex flex-wrap gap-4 pt-2 border-t border-outline-variant/20 text-secondary">
+        <span>Instructor: <strong id="sr-instructor" class="text-on-surface">—</strong></span>
+        <span>Evaluated: <strong id="sr-eval-date" class="text-on-surface">—</strong></span>
+      </div>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2 text-xs">
+      <div class="font-bold text-sm text-on-surface">Teacher's Feedback</div>
+      <div class="p-3 rounded-xl bg-surface-container-low border border-outline-variant/30 space-y-1">
+        <div class="flex justify-between">
+          <span id="sr-feedback-instructor" class="font-bold text-on-surface">Faculty</span>
+          <span id="sr-feedback-time" class="text-[10px] text-secondary"></span>
+        </div>
+        <p id="sr-feedback-text" class="text-secondary leading-relaxed">No feedback comments added.</p>
+      </div>
+    </div>
+
+    <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline-variant/30 space-y-2 text-xs">
+      <div class="font-bold text-sm text-on-surface">Reference Attachments</div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div id="sr-paper-card" class="hidden flex items-center justify-between p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30">
+          <span id="sr-paper-name" class="font-bold text-on-surface truncate pr-2">Question Paper</span>
+          <button type="button" onclick="openCurrentTaskPaper()" class="px-2.5 py-1 rounded-lg bg-primary text-white font-bold text-[10px] shrink-0">Open</button>
+        </div>
+        <div class="flex items-center justify-between p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30">
+          <span id="sr-answer-name" class="font-bold text-on-surface truncate pr-2">Your Answer File</span>
+          <button type="button" onclick="openSubmittedConfirmationFile()" class="px-2.5 py-1 rounded-lg bg-primary text-white font-bold text-[10px] shrink-0">Open</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- MODAL: ADD / EDIT TEACHER -->
   <div id="modal-teacher-form" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
     <div class="w-full max-w-md bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-outline-variant/30 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
@@ -1406,6 +2081,11 @@
       <button onclick="navigateTo('history')" id="nav-history" class="flex flex-col items-center text-secondary text-xs hover:text-on-surface">
         <span class="material-symbols-outlined text-[20px]">history</span>
         <span>History</span>
+      </button>
+
+      <button onclick="openTasksHome()" id="nav-tasks" class="flex flex-col items-center text-secondary text-xs hover:text-on-surface">
+        <span class="material-symbols-outlined text-[20px]">assignment</span>
+        <span>Tasks</span>
       </button>
 
       <button onclick="navigateTo('face-id')" id="nav-face-id" class="flex flex-col items-center text-secondary text-xs hover:text-on-surface">
@@ -2178,6 +2858,8 @@
       ],
       students: defaultStudents,
       classes: [],
+      subjects: [],
+      tasks: [],
       attendanceLogs: generateDefaultAttendanceLogs(defaultStudents),
       currentTeacher: null,
       currentUser: null,

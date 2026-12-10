@@ -774,47 +774,169 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
 
 
 class TaskViewSet(viewsets.ModelViewSet):
-    queryset = Task.objects.all().order_by('-created_at')
+    queryset = Task.objects.select_related('subject', 'student_class', 'assigned_by', 'assigned_to').prefetch_related('submissions').order_by('-created_at')
     serializer_class = TaskSerializer
 
     def get_permissions(self):
-        if self.action in ('create', 'update', 'partial_update', 'destroy'):
+        if self.action in ('create', 'update', 'partial_update', 'destroy', 'roster'):
             return [IsTeacherOrAdmin()]
         return [permissions.IsAuthenticated()]
 
     def get_queryset(self):
         user = self.request.user
-        qs = Task.objects.all().order_by('-created_at')
+        qs = Task.objects.select_related('subject', 'student_class', 'assigned_by', 'assigned_to').prefetch_related('submissions').order_by('-created_at')
         if not user or not user.is_authenticated:
             return qs.none()
         if is_teacher_or_admin(user):
             return qs
-        return qs.filter(Q(assigned_to__isnull=True) | Q(assigned_to=user))
+        class_filter = Q(student_class__isnull=True) & (Q(subject__isnull=True) | Q(subject__student_class_id=user.student_class_id))
+        if user.student_class_id:
+            class_filter = class_filter | Q(student_class_id=user.student_class_id)
+        return qs.filter(Q(assigned_to=user) | (Q(assigned_to__isnull=True) & class_filter))
+
+    def perform_create(self, serializer):
+        serializer.save(assigned_by=self.request.user)
+
+    @action(detail=True, methods=['get'], url_path='roster')
+    def roster(self, request, pk=None):
+        """Returns full target student roster merged with submissions for Teacher grading view."""
+        from .serializers import get_target_students_queryset, SubmissionSerializer
+        task = self.get_object()
+        target_students = list(get_target_students_queryset(task).order_by('roll_number', 'username'))
+        subs_by_student = {
+            sub.student_id: sub
+            for sub in task.submissions.select_related('student').all()
+        }
+
+        rows = []
+        for stu in target_students:
+            sub = subs_by_student.get(stu.id)
+            if sub:
+                sub_data = SubmissionSerializer(sub, context={'request': request}).data
+                sub_data['submitted'] = True
+                rows.append(sub_data)
+            else:
+                avatar_url = None
+                if stu.profile_picture:
+                    try:
+                        avatar_url = stu.profile_picture.url
+                    except Exception:
+                        avatar_url = None
+                rows.append({
+                    'id': None,
+                    'task': task.id,
+                    'task_title': task.title,
+                    'task_max_marks': task.max_marks,
+                    'student': stu.id,
+                    'student_name': stu.username,
+                    'student_full_name': f"{stu.first_name} {stu.last_name}".strip() or stu.username,
+                    'student_roll': stu.roll_number,
+                    'student_avatar': avatar_url,
+                    'submission_file': None,
+                    'submission_file_url': None,
+                    'submission_file_name': '',
+                    'notes': '',
+                    'submitted_at': None,
+                    'evaluated_at': None,
+                    'status': 'NOT_SUBMITTED',
+                    'feedback': None,
+                    'score': None,
+                    'allow_resubmission': False,
+                    'submitted': False,
+                })
+
+        return Response({
+            'task': self.get_serializer(task).data,
+            'roster': rows,
+        }, status=status.HTTP_200_OK)
 
 
 class SubmissionViewSet(viewsets.ModelViewSet):
-    queryset = Submission.objects.all().order_by('-submitted_at')
+    queryset = Submission.objects.select_related('task', 'student').all().order_by('-submitted_at')
     serializer_class = SubmissionSerializer
 
     def get_permissions(self):
-        if self.action in ('update', 'partial_update', 'destroy'):
+        if self.action in ('update', 'partial_update', 'destroy', 'evaluate'):
             return [IsTeacherOrAdmin()]
         return [permissions.IsAuthenticated()]
 
     def get_queryset(self):
         user = self.request.user
-        qs = Submission.objects.all().order_by('-submitted_at')
+        qs = Submission.objects.select_related('task', 'student').all().order_by('-submitted_at')
         if not user or not user.is_authenticated:
             return qs.none()
         if is_teacher_or_admin(user):
             return qs
         return qs.filter(student=user)
 
+    def create(self, request, *args, **kwargs):
+        task_id = request.data.get('task')
+        student_user = request.user
+        if is_teacher_or_admin(request.user) and request.data.get('student'):
+            student_user = CustomUser.objects.filter(id=request.data.get('student')).first() or request.user
+
+        existing = None
+        if task_id:
+            existing = Submission.objects.filter(task_id=task_id, student=student_user).first()
+
+        if existing:
+            if existing.status == 'APPROVED' and not existing.allow_resubmission and not is_teacher_or_admin(request.user):
+                return Response(
+                    {'error': 'This assignment has already been approved and cannot be overwritten unless resubmission is enabled.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            uploaded_file = request.FILES.get('submission_file')
+            if uploaded_file:
+                existing.submission_file = uploaded_file
+            if 'notes' in request.data:
+                existing.notes = (request.data.get('notes') or '').strip()
+            existing.status = 'PENDING'
+            existing.submitted_at = timezone.now()
+            existing.evaluated_at = None
+            existing.allow_resubmission = False
+            existing.save()
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+
+        return super().create(request, *args, **kwargs)
+
     def perform_create(self, serializer):
         if not is_teacher_or_admin(self.request.user):
             serializer.save(student=self.request.user)
         else:
             serializer.save()
+
+    @action(detail=True, methods=['post', 'patch'], url_path='evaluate')
+    def evaluate(self, request, pk=None):
+        sub = self.get_object()
+        decision = (request.data.get('status') or 'APPROVED').strip().upper()
+        if decision not in ('APPROVED', 'REJECTED', 'PENDING'):
+            return Response({'error': 'Invalid status decision.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        score_raw = request.data.get('score')
+        if score_raw is not None and str(score_raw).strip() != '':
+            try:
+                score_val = float(score_raw)
+                if score_val < 0 or score_val > float(sub.task.max_marks or 100):
+                    return Response(
+                        {'error': f'Score must be between 0 and {sub.task.max_marks}.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                sub.score = score_val
+            except (ValueError, TypeError):
+                return Response({'error': 'Invalid numeric score.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if 'feedback' in request.data:
+            sub.feedback = request.data.get('feedback')
+        if 'allow_resubmission' in request.data:
+            raw_resub = str(request.data.get('allow_resubmission')).lower()
+            sub.allow_resubmission = raw_resub in ('true', '1', 'yes')
+        elif decision == 'REJECTED':
+            sub.allow_resubmission = True
+
+        sub.status = decision
+        sub.evaluated_at = timezone.now()
+        sub.save()
+        return Response(self.get_serializer(sub).data, status=status.HTTP_200_OK)
 
 
 from django.http import HttpResponse, JsonResponse

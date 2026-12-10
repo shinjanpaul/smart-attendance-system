@@ -543,6 +543,96 @@ class AttendanceAPITestCase(TestCase):
         self.assertEqual(r_wrong_cls.status_code, status.HTTP_200_OK)
         self.assertFalse(r_wrong_cls.data['matched'])
 
+    def test_23_productivity_tasks_submissions_and_evaluation(self):
+        from django.utils import timezone
+        from datetime import timedelta
+
+        # 1. Student cannot create assignment (403)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.student_token.key}')
+        r_stu_create = self.client.post('/api/tasks/', {
+            'title': 'Unauthorized Task',
+            'description': 'Should fail',
+            'deadline': (timezone.now() + timedelta(days=3)).isoformat(),
+        })
+        self.assertEqual(r_stu_create.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Teacher creates cohort assignment with Question Paper PDF
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+        qpaper = SimpleUploadedFile('raft_questions.pdf', b'%PDF-1.4 sample paper', content_type='application/pdf')
+        r_task = self.client.post('/api/tasks/', {
+            'title': 'Consensus Protocols & Raft',
+            'description': 'Implement leader election and log replication.',
+            'subject': self.subject.id,
+            'student_class': self.class_csea.id,
+            'max_marks': 20,
+            'priority': 'HIGH',
+            'deadline': (timezone.now() + timedelta(days=5)).isoformat(),
+            'question_paper': qpaper,
+        }, format='multipart')
+        self.assertEqual(r_task.status_code, status.HTTP_201_CREATED)
+        task_id = r_task.data['id']
+        self.assertEqual(r_task.data['assigned_by'], self.teacher.id)
+        self.assertEqual(r_task.data['stats']['total_assigned'], 2)  # student1 + student2 in CSE-A
+
+        # 3. Other-class student does NOT see CSE-A cohort task
+        other_token, _ = Token.objects.get_or_create(user=self.student_other)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {other_token.key}')
+        r_other_list = self.client.get('/api/tasks/')
+        self.assertEqual(r_other_list.status_code, status.HTTP_200_OK)
+        self.assertNotIn(task_id, [t['id'] for t in r_other_list.data])
+
+        # 4. Target student sees task and uploads submission (+ notes)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.student_token.key}')
+        r_stu_list = self.client.get('/api/tasks/')
+        self.assertIn(task_id, [t['id'] for t in r_stu_list.data])
+
+        ans1 = SimpleUploadedFile('student1_raft.pdf', b'%PDF-1.4 answer v1', content_type='application/pdf')
+        r_sub = self.client.post('/api/submissions/', {
+            'task': task_id,
+            'submission_file': ans1,
+            'notes': 'Included state machine diagram.',
+        }, format='multipart')
+        self.assertEqual(r_sub.status_code, status.HTTP_201_CREATED)
+        sub_id = r_sub.data['id']
+
+        # Student cannot call teacher roster or evaluate (403)
+        self.assertEqual(self.client.get(f'/api/tasks/{task_id}/roster/').status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(f'/api/submissions/{sub_id}/evaluate/', {'status': 'APPROVED', 'score': 20}).status_code, status.HTTP_403_FORBIDDEN)
+
+        # 5. Teacher fetches full roster (1 submitted, 1 not submitted) and grades submission
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+        r_roster = self.client.get(f'/api/tasks/{task_id}/roster/')
+        self.assertEqual(r_roster.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(r_roster.data['roster']), 2)
+        statuses = {row['student']: row['status'] for row in r_roster.data['roster']}
+        self.assertEqual(statuses[self.student1.id], 'PENDING')
+        self.assertEqual(statuses[self.student2.id], 'NOT_SUBMITTED')
+
+        r_eval = self.client.post(f'/api/submissions/{sub_id}/evaluate/', {
+            'status': 'APPROVED',
+            'score': 18,
+            'feedback': 'Clear Raft safety proof.',
+            'allow_resubmission': False,
+        }, format='json')
+        self.assertEqual(r_eval.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_eval.data['status'], 'APPROVED')
+        self.assertEqual(r_eval.data['score'], 18.0)
+
+        # 6. Approved submission rejects overwrite when allow_resubmission=False
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.student_token.key}')
+        ans2 = SimpleUploadedFile('student1_raft_v2.pdf', b'%PDF-1.4 answer v2', content_type='application/pdf')
+        r_sub_locked = self.client.post('/api/submissions/', {
+            'task': task_id,
+            'submission_file': ans2,
+        }, format='multipart')
+        self.assertEqual(r_sub_locked.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Student sees evaluated score inside my_submission
+        r_stu_after = self.client.get(f'/api/tasks/{task_id}/')
+        self.assertEqual(r_stu_after.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_stu_after.data['my_submission']['score'], 18.0)
+        self.assertEqual(r_stu_after.data['my_submission']['feedback'], 'Clear Raft safety proof.')
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer
