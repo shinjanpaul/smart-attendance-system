@@ -58,6 +58,10 @@
     body { overscroll-behavior: none; font-family: 'Inter', sans-serif; }
     .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
     .pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+    section.screen {
+      padding-top: var(--header-clearance, calc(5.25rem + env(safe-area-inset-top, 0px))) !important;
+      padding-bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px)) !important;
+    }
     ::-webkit-scrollbar { display: none; }
   </style>
 </head>
@@ -114,10 +118,10 @@
   </header>
 
   <!-- Floating Real-Time WebSocket Toast Notifications Container -->
-  <div id="toast-container" class="fixed top-16 right-4 left-4 sm:left-auto sm:right-6 sm:w-96 z-50 flex flex-col gap-2 pointer-events-none" aria-live="polite"></div>
+  <div id="toast-container" class="fixed top-20 right-4 left-4 sm:left-auto sm:right-6 sm:w-96 z-[70] flex flex-col gap-2 pointer-events-none" aria-live="polite"></div>
 
   <!-- Real-Time AI Biometric Scanning Modal Overlay (WebSocket Powered) -->
-  <div id="ai-scan-modal" class="hidden fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex items-center justify-center p-4 transition-all duration-300">
+  <div id="ai-scan-modal" class="hidden fixed inset-0 z-[70] bg-black/65 backdrop-blur-md flex items-center justify-center p-4 transition-all duration-300">
     <div class="w-full max-w-sm bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-outline-variant/30 flex flex-col items-center text-center space-y-4">
       
       <!-- Biometric Scanner Radar Icon -->
@@ -409,7 +413,7 @@
         <div class="my-1">
           <span id="faculty-bio-indexed" class="font-extrabold text-2xl text-emerald-600">5/5</span>
         </div>
-        <div class="text-[10px] text-emerald-600 font-semibold">• 100% AI Ready</div>
+        <div id="faculty-bio-pct-sub" class="text-[10px] text-emerald-600 font-semibold">• 100% AI Ready</div>
       </div>
       <div class="p-3.5 rounded-2xl bg-surface-container-lowest shadow-sm border border-outline-variant/30 flex flex-col justify-between">
         <div class="flex items-center justify-between">
@@ -1064,7 +1068,7 @@
       </div>
 
       <!-- Sticky Bottom Bar -->
-      <div class="sticky bottom-20 z-40 p-3.5 rounded-2xl bg-white/95 backdrop-blur-xl shadow-xl border border-outline-variant/30 space-y-2.5">
+      <div class="sticky bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] z-30 p-3.5 rounded-2xl bg-white/95 backdrop-blur-xl shadow-xl border border-outline-variant/30 space-y-2.5">
         <div class="flex justify-between items-center text-xs">
           <span class="font-bold text-on-surface" id="sticky-summary">0 Records</span>
           <div class="flex items-center gap-1.5">
@@ -1118,24 +1122,7 @@
         </thead>
         <tbody class="divide-y divide-outline-variant/20">
           <tr>
-            <td class="p-3 font-semibold">Shinjan Paul (IT202601)</td>
-            <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">PRESENT</span></td>
-            <td class="p-3 font-bold text-secondary">86.5%</td>
-          </tr>
-          <tr>
-            <td class="p-3 font-semibold">Biswajit Sinha (IT202602)</td>
-            <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">PRESENT</span></td>
-            <td class="p-3 font-bold text-secondary">91.2%</td>
-          </tr>
-          <tr>
-            <td class="p-3 font-semibold">Priya Sharma (IT202603)</td>
-            <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">PRESENT</span></td>
-            <td class="p-3 font-bold text-secondary">89.0%</td>
-          </tr>
-          <tr>
-            <td class="p-3 font-semibold">Ayush Nyas (IT202604)</td>
-            <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-error-container text-on-error-container text-[10px] font-bold">ABSENT</span></td>
-            <td class="p-3 text-secondary">—</td>
+            <td colspan="3" class="p-6 text-center text-secondary">Loading verified attendance logs...</td>
           </tr>
         </tbody>
       </table>
@@ -1188,11 +1175,11 @@
       </button>
     </div>
 
-    <div id="teacher-tasks-filter-bar" class="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-      <button onclick="setTeacherTaskFilter('all')" data-filter="all" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-bold bg-primary text-white shadow-sm whitespace-nowrap">All (0)</button>
-      <button onclick="setTeacherTaskFilter('active')" data-filter="active" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Active (0)</button>
-      <button onclick="setTeacherTaskFilter('needs-eval')" data-filter="needs-eval" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Needs Eval (0)</button>
-      <button onclick="setTeacherTaskFilter('closed')" data-filter="closed" class="tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Closed (0)</button>
+    <div id="teacher-tasks-filter-bar" class="flex flex-wrap items-center gap-1.5 pb-1 text-[11px]">
+      <button onclick="setTeacherTaskFilter('all')" data-filter="all" class="tt-filter-tab px-3 py-1.5 rounded-full font-bold bg-primary text-white shadow-sm whitespace-nowrap">All (0)</button>
+      <button onclick="setTeacherTaskFilter('active')" data-filter="active" class="tt-filter-tab px-3 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Active (0)</button>
+      <button onclick="setTeacherTaskFilter('needs-eval')" data-filter="needs-eval" class="tt-filter-tab px-3 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Needs Eval (0)</button>
+      <button onclick="setTeacherTaskFilter('closed')" data-filter="closed" class="tt-filter-tab px-3 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap">Closed (0)</button>
     </div>
 
     <div id="teacher-tasks-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1238,7 +1225,7 @@
         <span class="material-symbols-outlined text-primary text-[18px]">schedule</span>
         <span>Deadline, Marks &amp; Priority</span>
       </div>
-      <div class="grid grid-cols-3 gap-2">
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
         <div>
           <label class="font-semibold text-secondary">Due Date *</label>
           <input id="task-create-date" type="date" class="w-full mt-1 p-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface" />
@@ -1247,7 +1234,7 @@
           <label class="font-semibold text-secondary">Due Time *</label>
           <input id="task-create-time" type="time" value="23:59" class="w-full mt-1 p-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface" />
         </div>
-        <div>
+        <div class="col-span-2 sm:col-span-1">
           <label class="font-semibold text-secondary">Max Marks</label>
           <input id="task-create-max-marks" type="number" min="1" value="20" class="w-full mt-1 p-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface" />
         </div>
@@ -1808,8 +1795,8 @@
   </section>
 
   <!-- MODAL: ADD / EDIT TEACHER -->
-  <div id="modal-teacher-form" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
-    <div class="w-full max-w-md bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-outline-variant/30 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+  <div id="modal-teacher-form" class="hidden fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
+    <div class="w-full max-w-md bg-surface-container-lowest rounded-3xl p-5 shadow-2xl border border-outline-variant/30 flex flex-col gap-4 max-h-[86dvh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
           <div class="w-9 h-9 rounded-xl bg-primary-fixed flex items-center justify-center text-primary font-bold shadow-inner">
@@ -1881,8 +1868,8 @@
   </div>
 
   <!-- MODAL: ADD / EDIT STUDENT WITH FACE BIOMETRICS -->
-  <div id="modal-student-form" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
-    <div class="w-full max-w-md bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-outline-variant/30 flex flex-col gap-4 max-h-[92vh] overflow-y-auto">
+  <div id="modal-student-form" class="hidden fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
+    <div class="w-full max-w-md bg-surface-container-lowest rounded-3xl p-5 shadow-2xl border border-outline-variant/30 flex flex-col gap-3.5 max-h-[86dvh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
           <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold shadow-inner">
@@ -2035,7 +2022,7 @@
   </div>
 
   <!-- MODAL: CONFIRM DELETE USER -->
-  <div id="modal-delete-confirm" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
+  <div id="modal-delete-confirm" class="hidden fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 transition-all">
     <div class="w-full max-w-sm bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-outline-variant/30 flex flex-col items-center text-center space-y-4">
       <div class="w-14 h-14 rounded-2xl bg-error-container text-error flex items-center justify-center shadow-inner">
         <span class="material-symbols-outlined text-[32px]">delete_forever</span>
@@ -2059,7 +2046,7 @@
   </div>
 
   <!-- Bottom Navigation Bar (Hidden initially until logged in) -->
-  <nav id="bottom-nav" class="hidden fixed bottom-0 w-full z-50 pb-safe bg-surface/90 backdrop-blur-xl shadow-[0_-2px_12px_rgba(0,0,0,0.04)]">
+  <nav id="bottom-nav" class="hidden fixed bottom-0 w-full z-40 pb-safe bg-surface/90 backdrop-blur-xl shadow-[0_-2px_12px_rgba(0,0,0,0.04)]">
     <div class="flex items-center justify-around h-16 px-4">
       <button onclick="navigateTo('dashboard')" id="nav-dashboard" class="flex flex-col items-center text-primary font-semibold text-xs">
         <span class="material-symbols-outlined text-[20px]">dashboard</span>
@@ -3881,6 +3868,11 @@
 
       if (pEnrolled) pEnrolled.textContent = totalEnrolled;
       if (pBio) pBio.textContent = `${registeredFaces}/${totalEnrolled}`;
+      const pBioSub = document.getElementById('faculty-bio-pct-sub');
+      if (pBioSub) {
+        const bioPct = totalEnrolled > 0 ? Math.round((registeredFaces / totalEnrolled) * 100) : 0;
+        pBioSub.textContent = `• ${bioPct}% AI Ready`;
+      }
       if (pAvg) pAvg.textContent = avgAttendPct;
 
       const pClassesTaken = document.getElementById('faculty-classes-taken');
@@ -4223,7 +4215,18 @@
       if (errBox) errBox.classList.add('hidden');
     }
 
+    function syncHeaderClearance() {
+      const hdr = document.querySelector('header');
+      if (hdr) {
+        const h = hdr.getBoundingClientRect().height;
+        if (h > 0) {
+          document.documentElement.style.setProperty('--header-clearance', `${Math.ceil(h + 14)}px`);
+        }
+      }
+    }
+
     function navigateTo(tab) {
+      syncHeaderClearance();
       const bottomNav = document.getElementById('bottom-nav');
 
       if (state.currentUserRole === 'student') {
@@ -4337,6 +4340,10 @@
     }
 
     async function loadAttendanceHistory() {
+      const initTbody = document.querySelector('#screen-history table tbody');
+      if (initTbody) {
+        initTbody.innerHTML = '<tr><td colspan="3" class="p-6 text-center text-secondary">Loading verified attendance logs...</td></tr>';
+      }
       try {
         const [logsRes, studentsRes] = await Promise.all([
           authFetch(`${API_BASE}/attendance/`),
@@ -5351,7 +5358,7 @@
             <div class="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-2.5">
               <div class="flex items-center justify-between text-xs">
                 <span class="font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
-                  <span class="material-symbols-outlined text-[16px] text-primary">biometrics</span>
+                  <span class="material-symbols-outlined text-[16px] text-primary">fingerprint</span>
                   <span>AI Biometric Match Breakdown</span>
                 </span>
                 <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold">Threshold: 0.75</span>
@@ -6701,12 +6708,13 @@
       const aBadge = document.getElementById('admin-tasks-badge');
       const sText = document.getElementById('student-tasks-summary-text');
 
+      const taskCountLabel = tasks.length === 1 ? '1 Task' : `${tasks.length} Tasks`;
       if (fBadge) {
         const evalCnt = tasks.reduce((acc, t) => acc + (t.stats?.pending_eval || 0), 0);
-        fBadge.textContent = evalCnt > 0 ? `${evalCnt} To Eval` : `${tasks.length} Tasks`;
+        fBadge.textContent = evalCnt > 0 ? `${evalCnt} To Eval` : taskCountLabel;
       }
       if (aBadge) {
-        aBadge.textContent = `${tasks.length} Tasks`;
+        aBadge.textContent = taskCountLabel;
       }
       if (sText) {
         let pend = 0;
@@ -6737,8 +6745,8 @@
       document.querySelectorAll('.tt-filter-tab').forEach(btn => {
         const isSel = btn.getAttribute('data-filter') === filter;
         btn.className = isSel
-          ? 'tt-filter-tab px-3.5 py-1.5 rounded-full font-bold bg-primary text-white shadow-sm whitespace-nowrap'
-          : 'tt-filter-tab px-3.5 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap';
+          ? 'tt-filter-tab px-3 py-1.5 rounded-full font-bold bg-primary text-white shadow-sm whitespace-nowrap'
+          : 'tt-filter-tab px-3 py-1.5 rounded-full font-semibold bg-surface-container-lowest text-secondary border border-outline-variant/40 whitespace-nowrap';
       });
       renderTeacherTasksScreen();
     }
@@ -7554,7 +7562,15 @@
     }
 
     // Run on page load
-    window.addEventListener('DOMContentLoaded', initApp);
+    window.addEventListener('DOMContentLoaded', () => {
+      syncHeaderClearance();
+      const hdr = document.querySelector('header');
+      if (hdr && typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(syncHeaderClearance).observe(hdr);
+      }
+      initApp();
+    });
+    window.addEventListener('resize', syncHeaderClearance);
   </script>
 </body>
 </html>
