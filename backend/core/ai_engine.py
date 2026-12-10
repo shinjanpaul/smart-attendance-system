@@ -104,14 +104,37 @@ def decode_image_with_exif(photo_bytes, max_dim=800):
     return None
 
 
-def generate_image_encodings(img_rgb):
+def _enhance_low_light_rgb(frame):
     """
-    Robust Multi-Scale & Orientation-Tolerant Face Detection & 128-D ResNet Extraction:
+    Boosts visibility in dim / night-time camera frames using adaptive gamma
+    lift and LAB-space CLAHE without distorting well-lit photos.
+    """
+    frame = ensure_8bit_rgb(frame)
+    if frame is None or frame.size == 0:
+        return frame
+    try:
+        lab = cv2.cvtColor(frame, cv2.COLOR_RGB2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        mean_l = float(np.mean(l_ch))
+        if mean_l < 115.0:
+            gamma = max(0.38, min(0.85, mean_l / 128.0))
+            lut = np.array([((i / 255.0) ** gamma) * 255.0 for i in range(256)], dtype=np.uint8)
+            l_ch = cv2.LUT(l_ch, lut)
+        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+        l_ch = clahe.apply(l_ch)
+        enhanced = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2RGB)
+        return ensure_8bit_rgb(enhanced)
+    except Exception:
+        return frame
+
+
+def generate_image_encodings(img_rgb, fast_mode=False):
+    """
+    Robust Multi-Scale, Low-Light & Orientation-Tolerant Face Detection & 128-D ResNet Extraction:
     1. Ensures 8-bit C-contiguous RGB layout and limits dimension to 800px.
-    2. Runs dlib HOG (upsample=0 for fast native resolution).
-    3. If 0 faces found, runs dlib HOG (upsample=1) for smaller/farther faces.
-    4. If 0 faces found, runs OpenCV Haar Cascade with CLAHE illumination enhancement.
-    5. If 0 faces found, tests 90-degree rotations (auto-correcting mobile photos with stripped EXIF).
+    2. Runs dlib HOG (upsample=0) on raw image, then low-light CLAHE+gamma image.
+    3. Runs upsample=1 / close-up scale pyramid / Haar cascade fallback if needed.
+    4. Tests 90-degree rotations if camera stripped EXIF (skipping slow upsample=1 in fast_mode).
     Returns list of (bbox_tuple, 128D_list) tuples.
     """
     img_rgb = ensure_8bit_rgb(img_rgb)
@@ -120,23 +143,44 @@ def generate_image_encodings(img_rgb):
 
     # Downscale guard: Ensure frame does not exceed 800px to guarantee dlib memory stability and HOG detection
     h, w = img_rgb.shape[:2]
-    if max(h, w) > 900:
-        scale = 800.0 / float(max(h, w))
+    max_limit = 640 if fast_mode else 900
+    target_dim = 640.0 if fast_mode else 800.0
+    if max(h, w) > max_limit:
+        scale = target_dim / float(max(h, w))
         img_rgb = cv2.resize(img_rgb, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
         img_rgb = ensure_8bit_rgb(img_rgb)
 
-    def _extract_from_frame(frame):
+    def _extract_from_frame(frame, allow_upsample=True):
         fh, fw = frame.shape[:2]
+        lit_frame = None
+        def _get_lit():
+            nonlocal lit_frame
+            if lit_frame is None:
+                lit_frame = _enhance_low_light_rgb(frame)
+            return lit_frame
+
         locations = []
+        used_lit = False
         try:
             # First try native resolution (upsample=0): fast and avoids memory spikes
             locations = face_recognition.face_locations(frame, number_of_times_to_upsample=0)
             if len(locations) == 0:
+                lf = _get_lit()
+                locations = face_recognition.face_locations(lf, number_of_times_to_upsample=0)
+                if len(locations) > 0:
+                    used_lit = True
+            if len(locations) == 0 and allow_upsample:
                 locations = face_recognition.face_locations(frame, number_of_times_to_upsample=1)
-            if len(locations) == 0 and max(fh, fw) >= 600:
+                if len(locations) == 0:
+                    lf = _get_lit()
+                    locations = face_recognition.face_locations(lf, number_of_times_to_upsample=1)
+                    if len(locations) > 0:
+                        used_lit = True
+            if len(locations) == 0 and max(fh, fw) >= 560:
                 # Scale pyramid for close-up selfies where face exceeds dlib HOG window
-                scale_factor = 600.0 / float(max(fh, fw))
-                small_frame = cv2.resize(frame, (0, 0), fx=scale_factor, fy=scale_factor)
+                scale_factor = 480.0 / float(max(fh, fw))
+                base_src = _get_lit() if float(np.mean(frame)) < 110.0 else frame
+                small_frame = cv2.resize(base_src, (0, 0), fx=scale_factor, fy=scale_factor)
                 small_frame = ensure_8bit_rgb(small_frame)
                 small_locs = face_recognition.face_locations(small_frame, number_of_times_to_upsample=0)
                 inv_scale = 1.0 / scale_factor
@@ -147,6 +191,8 @@ def generate_image_encodings(img_rgb):
                         min(fh, int(s_bottom * inv_scale)),
                         max(0, int(s_left * inv_scale))
                     ))
+                if len(locations) > 0 and base_src is not frame:
+                    used_lit = True
         except Exception as e:
             import traceback
             print(f"[FACE-ERR] face_locations error: {repr(e)}")
@@ -155,19 +201,13 @@ def generate_image_encodings(img_rgb):
         # Haar cascade fallback with CLAHE contrast enhancement
         if len(locations) == 0:
             try:
-                gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
-                try:
-                    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-                    gray = clahe.apply(gray)
-                except Exception:
-                    pass
-
+                gray = cv2.cvtColor(_get_lit(), cv2.COLOR_RGB2GRAY)
                 faces = []
                 for cascade_name in ('haarcascade_frontalface_default.xml', 'haarcascade_frontalface_alt2.xml'):
                     cascade_path = cv2.data.haarcascades + cascade_name
                     if os.path.exists(cascade_path):
                         cascade = cv2.CascadeClassifier(cascade_path)
-                        detected = cascade.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(20, 20))
+                        detected = cascade.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(24, 24))
                         if len(detected) > 0:
                             faces = detected
                             break
@@ -203,14 +243,17 @@ def generate_image_encodings(img_rgb):
             if not overlap:
                 cleaned_locations.append(loc)
 
-        # Process each detected face location individually to prevent one edge-case box from discarding others
+        # Process each detected face location individually
+        enc_src = _get_lit() if (used_lit or float(np.mean(frame)) < 95.0) else frame
         results = []
         for loc in cleaned_locations:
             top, right, bottom, left = loc
             bbox = (int(left), int(top), int(right - left), int(bottom - top))
             enc = None
             try:
-                encs = face_recognition.face_encodings(frame, known_face_locations=[loc])
+                encs = face_recognition.face_encodings(enc_src, known_face_locations=[loc])
+                if len(encs) == 0 and enc_src is not _get_lit():
+                    encs = face_recognition.face_encodings(_get_lit(), known_face_locations=[loc])
                 if len(encs) > 0:
                     enc = encs[0].astype(np.float32).tolist()
             except Exception as e_enc:
@@ -218,7 +261,7 @@ def generate_image_encodings(img_rgb):
                 print(f"[FACE-ERR] face_encodings standard failed: {repr(e_enc)}")
                 traceback.print_exc()
                 try:
-                    encs = face_recognition.face_encodings(frame, known_face_locations=[loc], model="small")
+                    encs = face_recognition.face_encodings(_get_lit(), known_face_locations=[loc], model="small")
                     if len(encs) > 0:
                         enc = encs[0].astype(np.float32).tolist()
                 except Exception as e_enc2:
@@ -227,7 +270,7 @@ def generate_image_encodings(img_rgb):
             # Fallback to cropped patch embedding with full 68-point dlib context
             if not enc:
                 try:
-                    crop = crop_and_preprocess_face(frame, bbox)
+                    crop = crop_and_preprocess_face(_get_lit(), bbox)
                     if crop is not None:
                         enc = generate_embedding(crop)
                 except Exception as e_crop:
@@ -241,7 +284,7 @@ def generate_image_encodings(img_rgb):
         return results
 
     # 1. Try standard orientation
-    results = _extract_from_frame(img_rgb)
+    results = _extract_from_frame(img_rgb, allow_upsample=not fast_mode)
     if len(results) > 0:
         return results
 
@@ -250,7 +293,7 @@ def generate_image_encodings(img_rgb):
         try:
             rotated = cv2.rotate(img_rgb, rot)
             rotated = ensure_8bit_rgb(rotated)
-            rot_results = _extract_from_frame(rotated)
+            rot_results = _extract_from_frame(rotated, allow_upsample=False)
             if len(rot_results) > 0:
                 print(f"[AI] Successfully detected {len(rot_results)} face(s) after camera rotation correction!")
                 return rot_results

@@ -130,13 +130,13 @@ class UserViewSet(viewsets.ModelViewSet):
         if not student or not student.face_embedding:
             return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        img = decode_image_with_exif(photo.read())
+        img = decode_image_with_exif(photo.read(), max_dim=640)
         if img is None:
-            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+            return Response({'error': 'Biometric verification failed.', 'reason': 'invalid_image'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        encs = generate_image_encodings(img)
+        encs = generate_image_encodings(img, fast_mode=True)
         if not encs:
-            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+            return Response({'error': 'Biometric verification failed.', 'reason': 'no_face'}, status=status.HTTP_401_UNAUTHORIZED)
 
         probe_vec = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
         stored = student.face_embedding
@@ -531,11 +531,11 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
         students_qs = CustomUser.objects.filter(role='STUDENT')
         match_candidates = list(students_qs.filter(student_class_id=clean_class_id) if clean_class_id else students_qs)
 
-        img = decode_image_with_exif(photo.read(), max_dim=800)
+        img = decode_image_with_exif(photo.read(), max_dim=640)
         if img is None:
             return Response({'matched': False, 'faces_detected': 0, 'matches': [], 'message': 'Invalid image frame.'}, status=status.HTTP_200_OK)
 
-        encs = generate_image_encodings(img)
+        encs = generate_image_encodings(img, fast_mode=True)
         if not encs:
             return Response({
                 'matched': False,
