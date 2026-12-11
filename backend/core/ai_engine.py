@@ -5,9 +5,76 @@ Reference project: C:/Users/shinj/face_recognition
 """
 
 import os
+import threading
 import cv2
 import numpy as np
 import face_recognition
+
+YUNET_MODEL_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "ai_models",
+    "face_detection_yunet_2023mar.onnx",
+)
+YUNET_SCORE_THRESHOLD = float(os.getenv("YUNET_SCORE_THRESHOLD", "0.55"))
+YUNET_NMS_THRESHOLD = float(os.getenv("YUNET_NMS_THRESHOLD", "0.3"))
+YUNET_TOP_K = int(os.getenv("YUNET_TOP_K", "5000"))
+
+_yunet_thread_local = threading.local()
+
+
+def _get_yunet_detector(width, height):
+    """Returns a thread-local ShiqiYu/libfacedetection YuNet ONNX detector configured for (width, height)."""
+    if not os.path.exists(YUNET_MODEL_PATH):
+        raise FileNotFoundError(f"YuNet model missing at {YUNET_MODEL_PATH}")
+    det = getattr(_yunet_thread_local, "detector", None)
+    if det is None:
+        det = cv2.FaceDetectorYN.create(
+            YUNET_MODEL_PATH,
+            "",
+            (int(width), int(height)),
+            YUNET_SCORE_THRESHOLD,
+            YUNET_NMS_THRESHOLD,
+            YUNET_TOP_K,
+        )
+        _yunet_thread_local.detector = det
+    else:
+        det.setInputSize((int(width), int(height)))
+    return det
+
+
+def detect_yunet_locations(img_rgb):
+    """
+    Runs ShiqiYu/libfacedetection (YuNet ONNX via cv2.FaceDetectorYN) with zero fallback.
+    Returns (locations_trbl, bboxes_xywh) clamped cleanly inside image bounds.
+    """
+    frame = ensure_8bit_rgb(img_rgb)
+    if frame is None or frame.size == 0:
+        return [], []
+    fh, fw = frame.shape[:2]
+    if fh < 20 or fw < 20:
+        return [], []
+
+    bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+    det = _get_yunet_detector(fw, fh)
+    _, faces = det.detect(bgr)
+    if faces is None or len(faces) == 0:
+        return [], []
+
+    locations = []
+    bboxes = []
+    for f in faces:
+        x, y, w, h = [int(round(v)) for v in f[:4]]
+        if w < 12 or h < 12:
+            continue
+        left = max(0, x)
+        top = max(0, y)
+        right = min(fw, x + w)
+        bottom = min(fh, y + h)
+        if right - left < 12 or bottom - top < 12:
+            continue
+        locations.append((top, right, bottom, left))
+        bboxes.append((left, top, right - left, bottom - top))
+    return locations, bboxes
 
 try:
     import pillow_heif
@@ -130,18 +197,14 @@ def _enhance_low_light_rgb(frame):
 
 def generate_image_encodings(img_rgb, fast_mode=False):
     """
-    Robust Multi-Scale, Low-Light & Orientation-Tolerant Face Detection & 128-D ResNet Extraction:
-    1. Ensures 8-bit C-contiguous RGB layout and limits dimension to 800px.
-    2. Runs dlib HOG (upsample=0) on raw image, then low-light CLAHE+gamma image.
-    3. Runs upsample=1 / close-up scale pyramid / Haar cascade fallback if needed.
-    4. Tests 90-degree rotations if camera stripped EXIF (skipping slow upsample=1 in fast_mode).
+    ShiqiYu/libfacedetection (YuNet ONNX) Face Detection + dlib 128-D ResNet Embedding Extraction.
+    Strictly uses YuNet (cv2.FaceDetectorYN) with no dlib HOG or Haar Cascade fallbacks.
     Returns list of (bbox_tuple, 128D_list) tuples.
     """
     img_rgb = ensure_8bit_rgb(img_rgb)
     if img_rgb is None or img_rgb.size == 0 or img_rgb.shape[0] < 20 or img_rgb.shape[1] < 20:
         return []
 
-    # Downscale guard: Ensure frame does not exceed 800px to guarantee dlib memory stability and HOG detection
     h, w = img_rgb.shape[:2]
     max_limit = 640 if fast_mode else 900
     target_dim = 640.0 if fast_mode else 800.0
@@ -150,110 +213,21 @@ def generate_image_encodings(img_rgb, fast_mode=False):
         img_rgb = cv2.resize(img_rgb, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
         img_rgb = ensure_8bit_rgb(img_rgb)
 
-    def _extract_from_frame(frame, allow_upsample=True):
-        fh, fw = frame.shape[:2]
-        lit_frame = None
-        def _get_lit():
-            nonlocal lit_frame
-            if lit_frame is None:
-                lit_frame = _enhance_low_light_rgb(frame)
-            return lit_frame
-
-        locations = []
-        used_lit = False
-        try:
-            # First try native resolution (upsample=0): fast and avoids memory spikes
-            locations = face_recognition.face_locations(frame, number_of_times_to_upsample=0)
-            if len(locations) == 0:
-                lf = _get_lit()
-                locations = face_recognition.face_locations(lf, number_of_times_to_upsample=0)
-                if len(locations) > 0:
-                    used_lit = True
-            if len(locations) == 0 and allow_upsample:
-                locations = face_recognition.face_locations(frame, number_of_times_to_upsample=1)
-                if len(locations) == 0:
-                    lf = _get_lit()
-                    locations = face_recognition.face_locations(lf, number_of_times_to_upsample=1)
-                    if len(locations) > 0:
-                        used_lit = True
-            if len(locations) == 0 and max(fh, fw) >= 560:
-                # Scale pyramid for close-up selfies where face exceeds dlib HOG window
-                scale_factor = 480.0 / float(max(fh, fw))
-                base_src = _get_lit() if float(np.mean(frame)) < 110.0 else frame
-                small_frame = cv2.resize(base_src, (0, 0), fx=scale_factor, fy=scale_factor)
-                small_frame = ensure_8bit_rgb(small_frame)
-                small_locs = face_recognition.face_locations(small_frame, number_of_times_to_upsample=0)
-                inv_scale = 1.0 / scale_factor
-                for s_top, s_right, s_bottom, s_left in small_locs:
-                    locations.append((
-                        max(0, int(s_top * inv_scale)),
-                        min(fw, int(s_right * inv_scale)),
-                        min(fh, int(s_bottom * inv_scale)),
-                        max(0, int(s_left * inv_scale))
-                    ))
-                if len(locations) > 0 and base_src is not frame:
-                    used_lit = True
-        except Exception as e:
-            import traceback
-            print(f"[FACE-ERR] face_locations error: {repr(e)}")
-            traceback.print_exc()
-
-        # Haar cascade fallback with CLAHE contrast enhancement
-        if len(locations) == 0:
-            try:
-                gray = cv2.cvtColor(_get_lit(), cv2.COLOR_RGB2GRAY)
-                faces = []
-                for cascade_name in ('haarcascade_frontalface_default.xml', 'haarcascade_frontalface_alt2.xml'):
-                    cascade_path = cv2.data.haarcascades + cascade_name
-                    if os.path.exists(cascade_path):
-                        cascade = cv2.CascadeClassifier(cascade_path)
-                        detected = cascade.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(24, 24))
-                        if len(detected) > 0:
-                            faces = detected
-                            break
-
-                for (fx, fy, f_w, f_h) in faces:
-                    pad_w = int(f_w * 0.15)
-                    pad_h = int(f_h * 0.15)
-                    top = max(0, fy - pad_h)
-                    left = max(0, fx - pad_w)
-                    bottom = min(fh, fy + f_h + pad_h)
-                    right = min(fw, fx + f_w + pad_w)
-                    locations.append((top, right, bottom, left))
-            except Exception as e:
-                print(f"[AI] Haar fallback note: {e}")
-
-        if len(locations) == 0:
+    def _extract_from_frame(frame):
+        locations, _ = detect_yunet_locations(frame)
+        if not locations:
             return []
 
-        # Deduplicate overlapping locations
-        cleaned_locations = []
-        for loc in locations:
-            top, right, bottom, left = loc
-            overlap = False
-            for c_top, c_right, c_bottom, c_left in cleaned_locations:
-                dx = min(right, c_right) - max(left, c_left)
-                dy = min(bottom, c_bottom) - max(top, c_top)
-                if dx > 0 and dy > 0:
-                    area_inter = dx * dy
-                    area_a = (right - left) * (bottom - top)
-                    if area_inter / max(1, area_a) > 0.45:
-                        overlap = True
-                        break
-            if not overlap:
-                cleaned_locations.append(loc)
-
-        # Process each detected face location individually
-        enc_src = _get_lit() if (used_lit or float(np.mean(frame)) < 95.0) else frame
+        enc_src = _enhance_low_light_rgb(frame) if float(np.mean(frame)) < 95.0 else frame
         results = []
-        for loc in cleaned_locations:
+        for loc in locations:
             top, right, bottom, left = loc
             bbox = (int(left), int(top), int(right - left), int(bottom - top))
             enc = None
             try:
                 encs = face_recognition.face_encodings(enc_src, known_face_locations=[loc])
-                if len(encs) == 0 and enc_src is not _get_lit():
-                    encs = face_recognition.face_encodings(_get_lit(), known_face_locations=[loc])
+                if len(encs) == 0 and enc_src is frame:
+                    encs = face_recognition.face_encodings(_enhance_low_light_rgb(frame), known_face_locations=[loc])
                 if len(encs) > 0:
                     enc = encs[0].astype(np.float32).tolist()
             except Exception as e_enc:
@@ -261,16 +235,15 @@ def generate_image_encodings(img_rgb, fast_mode=False):
                 print(f"[FACE-ERR] face_encodings standard failed: {repr(e_enc)}")
                 traceback.print_exc()
                 try:
-                    encs = face_recognition.face_encodings(_get_lit(), known_face_locations=[loc], model="small")
+                    encs = face_recognition.face_encodings(enc_src, known_face_locations=[loc], model="small")
                     if len(encs) > 0:
                         enc = encs[0].astype(np.float32).tolist()
                 except Exception as e_enc2:
                     print(f"[FACE-ERR] face_encodings small failed: {repr(e_enc2)}")
 
-            # Fallback to cropped patch embedding with full 68-point dlib context
             if not enc:
                 try:
-                    crop = crop_and_preprocess_face(_get_lit(), bbox)
+                    crop = crop_and_preprocess_face(enc_src, bbox)
                     if crop is not None:
                         enc = generate_embedding(crop)
                 except Exception as e_crop:
@@ -283,19 +256,19 @@ def generate_image_encodings(img_rgb, fast_mode=False):
 
         return results
 
-    # 1. Try standard orientation
-    results = _extract_from_frame(img_rgb, allow_upsample=not fast_mode)
+    # 1. Try upright orientation with ShiqiYu/libfacedetection YuNet
+    results = _extract_from_frame(img_rgb)
     if len(results) > 0:
         return results
 
-    # 2. Try camera rotations (90° CW, 270° CW, 180°) in case EXIF was stripped by mobile browser/app
+    # 2. Check rotated orientations with YuNet only (in case mobile EXIF orientation was stripped)
     for rot in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
         try:
             rotated = cv2.rotate(img_rgb, rot)
             rotated = ensure_8bit_rgb(rotated)
-            rot_results = _extract_from_frame(rotated, allow_upsample=False)
+            rot_results = _extract_from_frame(rotated)
             if len(rot_results) > 0:
-                print(f"[AI] Successfully detected {len(rot_results)} face(s) after camera rotation correction!")
+                print(f"[AI] YuNet detected {len(rot_results)} face(s) after rotation correction!")
                 return rot_results
         except Exception as e_rot:
             print(f"[FACE-ERR] rotation extraction error: {repr(e_rot)}")
@@ -305,8 +278,8 @@ def generate_image_encodings(img_rgb, fast_mode=False):
 
 def detect_all_faces(img_rgb):
     """
-    Independent Multi-Scale Face Detector using OpenCV Haar Cascades
-    (Frontal Default, Frontal Alt2, and Profile) with CLAHE illumination enhancement.
+    Face Detector strictly using ShiqiYu/libfacedetection (YuNet ONNX via cv2.FaceDetectorYN)
+    with no dlib HOG or Haar Cascade fallbacks.
     Returns list of (x, y, w, h) bounding box tuples.
     """
     img_rgb = ensure_8bit_rgb(img_rgb)
@@ -314,39 +287,10 @@ def detect_all_faces(img_rgb):
         return []
 
     try:
-        gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
-        try:
-            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-            gray = clahe.apply(gray)
-        except Exception as e_rot:
-            print(f"[FACE-ERR] rotation extraction error: {repr(e_rot)}")
-
-        all_bboxes = []
-        for cascade_name in ('haarcascade_frontalface_default.xml', 'haarcascade_frontalface_alt2.xml', 'haarcascade_profileface.xml'):
-            path = cv2.data.haarcascades + cascade_name
-            if os.path.exists(path):
-                cascade = cv2.CascadeClassifier(path)
-                faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=3, minSize=(25, 25))
-                for (x, y, w, h) in faces:
-                    all_bboxes.append((int(x), int(y), int(w), int(h)))
-
-        # Deduplicate overlapping boxes
-        deduped = []
-        for b in all_bboxes:
-            bx, by, bw, bh = b
-            overlap = False
-            for dx, dy, dw, dh in deduped:
-                inter_x = max(0, min(bx + bw, dx + dw) - max(bx, dx))
-                inter_y = max(0, min(by + bh, dy + dh) - max(by, dy))
-                if inter_x * inter_y > 0.40 * (bw * bh):
-                    overlap = True
-                    break
-            if not overlap:
-                deduped.append(b)
-
-        return deduped
+        _, bboxes = detect_yunet_locations(img_rgb)
+        return bboxes
     except Exception as e:
-        print(f"[AI] detect_all_faces error: {e}")
+        print(f"[AI] detect_all_faces YuNet error: {e}")
         return []
 
 
@@ -395,28 +339,19 @@ def generate_embedding(face_rgb):
             face_rgb = cv2.resize(face_rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
             face_rgb = ensure_8bit_rgb(face_rgb)
 
+        locs, _ = detect_yunet_locations(face_rgb)
+        known_locs = locs if locs else [(0, face_rgb.shape[1], face_rgb.shape[0], 0)]
         try:
-            encodings = face_recognition.face_encodings(face_rgb)
+            encodings = face_recognition.face_encodings(face_rgb, known_face_locations=known_locs)
         except Exception as e_enc1:
-            print(f"[FACE-ERR] face_encodings direct failed in generate_embedding: {repr(e_enc1)}")
+            print(f"[FACE-ERR] face_encodings failed in generate_embedding: {repr(e_enc1)}")
             try:
-                encodings = face_recognition.face_encodings(face_rgb, model="small")
+                encodings = face_recognition.face_encodings(face_rgb, known_face_locations=known_locs, model="small")
             except Exception as e_enc2:
                 print(f"[FACE-ERR] face_encodings small failed in generate_embedding: {repr(e_enc2)}")
                 encodings = []
         if len(encodings) > 0:
             return encodings[0].astype(np.float32).tolist()
-
-        h, w = face_rgb.shape[:2]
-        if h >= 20 and w >= 20:
-            loc = [(0, w, h, 0)]
-            try:
-                encodings = face_recognition.face_encodings(face_rgb, known_face_locations=loc)
-            except Exception as e_loc:
-                print(f"[FACE-ERR] face_encodings known_locations failed in generate_embedding: {repr(e_loc)}")
-                encodings = []
-            if len(encodings) > 0:
-                return encodings[0].astype(np.float32).tolist()
     except Exception as e:
         import traceback
         print(f"[FACE-ERR] generate_embedding error: {repr(e)}")

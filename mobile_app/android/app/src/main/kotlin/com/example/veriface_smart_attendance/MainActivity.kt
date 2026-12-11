@@ -55,8 +55,8 @@ class MainActivity : FlutterActivity() {
         settings.mediaPlaybackRequiresUserGesture = false
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.userAgentString = settings.userAgentString + " VeriFaceAndroid/1.0"
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+        settings.userAgentString = settings.userAgentString + " VeriFaceAndroid/1.2"
 
         wv.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
         wv.isVerticalScrollBarEnabled = false
@@ -112,8 +112,18 @@ class MainActivity : FlutterActivity() {
         // Render the full native WebView directly to screen
         setContentView(wv)
 
-        // Load the complete, verified VeriFace AI web portal bundled directly in assets
-        wv.loadUrl("file:///android_asset/index.html")
+        // Purge stale Android WebView HTTP/asset disk cache on every launch while keeping session storage intact
+        wv.clearCache(true)
+        wv.clearFormData()
+        val versionCode = try {
+            val pInfo = packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+        } catch (e: Exception) {
+            11L
+        }
+
+        // Load the complete, verified VeriFace AI web portal bundled directly in assets with version cache-buster
+        wv.loadUrl("file:///android_asset/index.html?v=$versionCode")
     }
 
     private fun requestRequiredPermissions() {

@@ -656,6 +656,30 @@ class AttendanceAPITestCase(TestCase):
             else:
                 self.assertEqual(r_pwd.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
+    def test_25_yunet_libfacedetection_replaces_dlib_hog_with_no_fallback(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.ai_engine import (
+            YUNET_MODEL_PATH,
+            decode_image_with_exif,
+            detect_all_faces,
+            generate_image_encodings,
+        )
+
+        self.assertTrue(Path(YUNET_MODEL_PATH).exists())
+        ayush_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'Ayush.jpeg'
+        if not ayush_path.exists():
+            self.skipTest("Sample real face image Ayush.jpeg not found.")
+
+        img = decode_image_with_exif(ayush_path.read_bytes(), max_dim=640)
+        with patch('face_recognition.face_locations', side_effect=AssertionError("dlib HOG fallback must not be called")), \
+             patch('cv2.CascadeClassifier', create=True, side_effect=AssertionError("Haar fallback must not be called")):
+            bboxes = detect_all_faces(img)
+            self.assertEqual(len(bboxes), 1)
+            encs = generate_image_encodings(img, fast_mode=True)
+            self.assertEqual(len(encs), 1)
+            self.assertEqual(len(encs[0][1]), 128)
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer

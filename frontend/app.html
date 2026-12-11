@@ -2264,6 +2264,10 @@
       if (studentLoginRequestInFlight && !isManual) return;
       const rollNum = (document.getElementById('student-login-roll')?.value || '').trim();
       if (!rollNum || rollNum.length < 3) return;
+      if (!_isStreamTrackLive(studentLoginCameraStream)) {
+        await startStudentLoginCamera();
+        return;
+      }
       const video = document.getElementById('student-login-video');
       if (!video || !studentLoginCameraStream || video.readyState < 2 || !video.videoWidth) return;
 
@@ -2282,6 +2286,7 @@
 
         const res = await fetch(`${API_BASE}/users/student-biometric-login/`, {
           method: 'POST',
+          cache: 'no-store',
           body: formData
         });
 
@@ -2395,7 +2400,11 @@
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
-      canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, w, h);
+      if (!_isCanvasFrameNonBlack(ctx, w, h)) {
+        return null;
+      }
 
       if (!silent) {
         const flash = document.getElementById('student-login-flash');
@@ -2443,7 +2452,7 @@
       if (token && !headers['Authorization']) {
         headers['Authorization'] = `Token ${token}`;
       }
-      return fetch(url, Object.assign({}, options, { headers }));
+      return fetch(url, Object.assign({ cache: 'no-store' }, options, { headers }));
     }
 
     function handleStudentSelfieSelected(files) {
@@ -4697,6 +4706,31 @@
       }
     }
 
+    function _isStreamTrackLive(stream) {
+      if (!stream) return false;
+      const tracks = stream.getVideoTracks ? stream.getVideoTracks() : stream.getTracks();
+      return tracks.some(t => t.readyState === 'live' && t.enabled !== false);
+    }
+
+    function _isCanvasFrameNonBlack(ctx, w, h) {
+      try {
+        const pts = [
+          [Math.floor(w * 0.25), Math.floor(h * 0.25)],
+          [Math.floor(w * 0.5), Math.floor(h * 0.5)],
+          [Math.floor(w * 0.75), Math.floor(h * 0.5)],
+          [Math.floor(w * 0.5), Math.floor(h * 0.75)],
+        ];
+        let sum = 0;
+        for (const [px, py] of pts) {
+          const d = ctx.getImageData(px, py, 1, 1).data;
+          sum += d[0] + d[1] + d[2];
+        }
+        return sum > 6;
+      } catch (e) {
+        return true;
+      }
+    }
+
     function _releaseAllCameraStreams(exceptOwner = '') {
       if (exceptOwner !== 'student-login' && typeof stopStudentLoginCamera === 'function') {
         try { stopStudentLoginCamera(); } catch (e) {}
@@ -4999,6 +5033,10 @@
 
     async function scanKioskFrameOnce(isManual = false) {
       if (kioskRequestInFlight && !isManual) return;
+      if (!_isStreamTrackLive(kioskStream)) {
+        await startKioskCameraStream();
+        return;
+      }
       const video = document.getElementById('kiosk-video');
       if (!video || !kioskStream) return;
       if (video.paused) {
@@ -5025,7 +5063,12 @@
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
-        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, w, h);
+        if (!_isCanvasFrameNonBlack(ctx, w, h)) {
+          setKioskStatus('Camera warming up — retrying...');
+          return;
+        }
 
         const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
         if (!blob) return;
@@ -6277,7 +6320,12 @@
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
-      canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, w, h);
+      if (!_isCanvasFrameNonBlack(ctx, w, h)) {
+        alert('Camera stream is warming up — please wait a moment and snap again.');
+        return;
+      }
 
       const flash = document.getElementById('student-webcam-flash');
       if (flash) {
@@ -6702,6 +6750,14 @@
     }
 
     async function initApp() {
+      const APP_BUILD_TAG = '1.2.6+11';
+      try {
+        if (localStorage.getItem('veriface_client_build') !== APP_BUILD_TAG) {
+          localStorage.removeItem('veriface_students');
+          localStorage.removeItem('veriface_logs');
+          localStorage.setItem('veriface_client_build', APP_BUILD_TAG);
+        }
+      } catch (e) {}
       // 0. Initialize IndexedDB Offline Buffer
       await OfflineDB.init();
 
@@ -7761,6 +7817,41 @@
 
       navigateTo('task-result');
     }
+
+    // Reclaim and cleanly restore camera when Android app backgrounds/resumes
+    let _backgroundPausedCamera = '';
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        const loginVisible = !document.getElementById('screen-login')?.classList.contains('hidden');
+        const kioskVisible = !document.getElementById('kiosk-live-panel')?.classList.contains('hidden');
+        if (loginVisible && state.currentUserRole === 'student' && studentLoginCameraStream) {
+          _backgroundPausedCamera = 'student-login';
+        } else if (kioskVisible && kioskStream) {
+          _backgroundPausedCamera = 'kiosk';
+        } else {
+          _backgroundPausedCamera = '';
+        }
+        _releaseAllCameraStreams('');
+      } else if (_backgroundPausedCamera) {
+        const toRestore = _backgroundPausedCamera;
+        _backgroundPausedCamera = '';
+        setTimeout(() => {
+          if (toRestore === 'student-login' && state.currentUserRole === 'student' && !document.getElementById('screen-login')?.classList.contains('hidden')) {
+            startStudentLoginCamera();
+          } else if (toRestore === 'kiosk' && !document.getElementById('screen-take-attendance')?.classList.contains('hidden')) {
+            const live = document.getElementById('kiosk-live-panel');
+            if (live) live.classList.remove('hidden');
+            startKioskCameraStream();
+            if (kioskScanTimer) clearInterval(kioskScanTimer);
+            kioskScanTimer = setInterval(() => {
+              if (!kioskScanPaused && kioskStream && !kioskRequestInFlight) {
+                scanKioskFrameOnce(false);
+              }
+            }, 2200);
+          }
+        }, 250);
+      }
+    });
 
     // Run on page load
     window.addEventListener('DOMContentLoaded', () => {

@@ -1089,12 +1089,10 @@ def debug_engine(request):
             ayush_trace["decoded_img_c_contiguous"] = bool(img.flags['C_CONTIGUOUS']) if img is not None else None
 
             import face_recognition
-            locs0 = face_recognition.face_locations(img, number_of_times_to_upsample=0)
-            ayush_trace["dlib_locs_upsample_0"] = locs0
-            locs1 = face_recognition.face_locations(img, number_of_times_to_upsample=1)
-            ayush_trace["dlib_locs_upsample_1"] = locs1
+            from .ai_engine import detect_yunet_locations
+            target_locs, _ = detect_yunet_locations(img)
+            ayush_trace["yunet_locs"] = target_locs
 
-            target_locs = locs0 if locs0 else locs1
             if target_locs:
                 encs = face_recognition.face_encodings(img, known_face_locations=target_locs)
                 ayush_trace["encodings_len"] = len(encs)
@@ -1107,7 +1105,7 @@ def debug_engine(request):
                         info["ayush_stored_vs_file_distance"] = round(d, 4)
                         info["ayush_matches_self"] = (d < MATCH_THRESHOLD)
             else:
-                info["ayush_file_extraction"] = "FAILED (no face detected by dlib)"
+                info["ayush_file_extraction"] = "FAILED (no face detected by YuNet)"
         else:
             info["ayush_file_extraction"] = "FAILED (file not found on disk)"
     except Exception as e_tr:
@@ -1170,20 +1168,18 @@ def debug_face_trace(request):
         out["load_error"] = repr(e)
         return JsonResponse(out)
 
-    import face_recognition
+    from .ai_engine import detect_yunet_locations
     for max_dim in (1600, 800):
         try:
             im = img.copy()
             im.thumbnail((max_dim, max_dim))
             arr = np.ascontiguousarray(np.array(im), dtype=np.uint8)
             arr = ensure_8bit_rgb(arr)
-            boxes1 = face_recognition.face_locations(arr, number_of_times_to_upsample=1)
-            boxes0 = face_recognition.face_locations(arr, number_of_times_to_upsample=0)
+            boxes, _ = detect_yunet_locations(arr)
             out[f"max{max_dim}"] = {
                 "shape": list(arr.shape),
-                "faces_upsample1": len(boxes1),
-                "faces_upsample0": len(boxes0),
-                "box": boxes1[0] if boxes1 else (boxes0[0] if boxes0 else None)
+                "faces_yunet": len(boxes),
+                "box": boxes[0] if boxes else None
             }
         except Exception as e:
             out[f"max{max_dim}"] = {"error": repr(e)}
@@ -1239,9 +1235,8 @@ def re_enroll_students_view(request):
             pil_img.thumbnail((800, 800))
             arr = np.ascontiguousarray(np.array(pil_img), dtype=np.uint8)
             arr = ensure_8bit_rgb(arr)
-            locs = face_recognition.face_locations(arr, number_of_times_to_upsample=0)
-            if not locs:
-                locs = face_recognition.face_locations(arr, number_of_times_to_upsample=1)
+            from .ai_engine import detect_yunet_locations
+            locs, _ = detect_yunet_locations(arr)
             if locs:
                 encs = face_recognition.face_encodings(arr, known_face_locations=locs)
                 if encs:
