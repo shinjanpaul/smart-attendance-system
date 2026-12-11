@@ -19,10 +19,28 @@ from .serializers import (
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from .ai_engine import (
-    detect_all_faces, crop_and_preprocess_face, generate_embedding,
-    generate_image_encodings, process_classroom_photos,
-    decode_image_with_exif, ensure_8bit_rgb, euclidean_distance, MATCH_THRESHOLD
+    FACE_EMBEDDING_DIM,
+    MATCH_MARGIN,
+    MATCH_THRESHOLD,
+    MAX_EMBEDDINGS_PER_STUDENT,
+    DUPLICATE_SIMILARITY_THRESHOLD,
+    _parse_embedding_bank,
+    analyze_faces,
+    cosine_similarity,
+    crop_and_preprocess_face,
+    decode_image_with_exif,
+    detect_all_faces,
+    ensure_8bit_bgr,
+    generate_embedding,
+    generate_image_encodings,
+    get_engine_diagnostics,
+    l2_normalize,
+    match_face_to_students,
+    match_face_to_students_detailed,
+    process_classroom_photos,
+    select_diverse_embeddings,
 )
+from .face_registry import get_local_registry
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -67,7 +85,7 @@ class UserViewSet(viewsets.ModelViewSet):
             return [permissions.AllowAny()]
         if self.action in ('create', 'update', 'partial_update', 'destroy', 'admin_create_user', 'admin_update_user'):
             return [IsAdminRole()]
-        if self.action == 'register_face':
+        if self.action in ('register_face', 'sync_enrollments', 'registry_status'):
             return [IsTeacherOrAdmin()]
         return [permissions.IsAuthenticated()]
 
@@ -127,10 +145,17 @@ class UserViewSet(viewsets.ModelViewSet):
                 role='STUDENT',
                 is_active=True,
             ).first()
-        if not student or not student.face_embedding:
+        if not student:
             return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        img = decode_image_with_exif(photo.read(), max_dim=640)
+        stored_vectors = _parse_embedding_bank(student.face_embedding)
+        if not stored_vectors:
+            reg_vecs = get_local_registry().get_student_vectors(student.id)
+            stored_vectors = _parse_embedding_bank(reg_vecs)
+        if not stored_vectors:
+            return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        img = decode_image_with_exif(photo.read(), max_dim=800)
         if img is None:
             return Response({'error': 'Biometric verification failed.', 'reason': 'invalid_image'}, status=status.HTTP_401_UNAUTHORIZED)
 
@@ -139,11 +164,9 @@ class UserViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Biometric verification failed.', 'reason': 'no_face'}, status=status.HTTP_401_UNAUTHORIZED)
 
         probe_vec = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-        stored = student.face_embedding
-        vectors = stored if (isinstance(stored, list) and stored and isinstance(stored[0], list)) else [stored]
-        best_dist = min(euclidean_distance(probe_vec, v) for v in vectors if isinstance(v, list) and len(v) == len(probe_vec))
+        best_sim = cosine_similarity(probe_vec, [v.tolist() for v in stored_vectors])
 
-        if best_dist >= MATCH_THRESHOLD:
+        if best_sim < MATCH_THRESHOLD:
             return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         token, _ = Token.objects.get_or_create(user=student)
@@ -165,9 +188,29 @@ class UserViewSet(viewsets.ModelViewSet):
         return Response({'message': f"Successfully deleted {u_role.lower()} '{u_name}'."}, status=status.HTTP_200_OK)
 
     @staticmethod
+    def _sync_user_to_local_registry(user, templates=None):
+        """Updates LocalFaceRegistry after student creation/update/face registration."""
+        if not user or getattr(user, 'role', '') != 'STUDENT':
+            return
+        reg = get_local_registry()
+        full_name = f"{user.first_name} {user.last_name}".strip() or user.username
+        pic_name = getattr(getattr(user, 'profile_picture', None), 'name', '') or ''
+        reg.upsert_student(
+            student_id=user.id,
+            username=user.username,
+            full_name=full_name,
+            roll_number=user.roll_number,
+            class_id=user.student_class_id,
+            profile_picture=pic_name,
+            is_active=user.is_active,
+        )
+        if templates is not None:
+            reg.replace_student_embeddings(user.id, templates, expected_dim=FACE_EMBEDDING_DIM)
+
+    @staticmethod
     def _apply_student_face_photos(user, photos, photo_source='upload'):
         """
-        Extracts 128-D multi-angle face embeddings and assigns profile_picture.
+        Extracts 512-D InsightFace (buffalo_l) multi-angle face embeddings and assigns profile_picture.
         Enforces max 3 photos for live camera snaps and max 5 for file uploads.
         """
         if not photos:
@@ -182,25 +225,42 @@ class UserViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        valid_embeddings = []
+        import hashlib
+        candidate_templates = []
         best_pic_file = None
-        for p_file in photos:
+        last_rejection = 'No clear face detected in the provided photo(s).'
+        for idx, p_file in enumerate(photos):
             try:
                 p_bytes = p_file.read()
                 img = decode_image_with_exif(p_bytes)
                 if img is None:
+                    last_rejection = 'Uploaded image could not be decoded.'
                     continue
-                encs = generate_image_encodings(img)
-                if encs and len(encs) > 0:
-                    primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-                    valid_embeddings.append(primary_enc)
-                    best_pic_file = p_file
+                faces = analyze_faces(img, strict_quality=True)
+                if not faces:
+                    last_rejection = 'No clear, high-quality face detected in the provided photo(s).'
+                    continue
+                if len(faces) > 1:
+                    last_rejection = 'Multiple faces detected in enrollment photo. Please upload a clear single-person photo.'
+                    continue
+                face = faces[0]
+                candidate_templates.append({
+                    'embedding': face['embedding'],
+                    'det_score': face['det_score'],
+                    'blur_score': face['blur_score'],
+                    'face_width': face['face_width'],
+                    'face_height': face['face_height'],
+                    'quality_score': face['quality_score'],
+                    'source_path': getattr(p_file, 'name', f'upload_{idx}.jpg'),
+                    'image_sha256': hashlib.sha256(p_bytes).hexdigest(),
+                })
+                best_pic_file = p_file
             except Exception as e:
                 print(f"[AI Admin] Photo processing note: {e}")
 
-        if not valid_embeddings:
+        if not candidate_templates:
             return Response(
-                {'error': 'No clear face detected in the provided photo(s). Please capture or upload clear, well-lit face photos.'},
+                {'error': f'{last_rejection} Please capture or upload clear, well-lit face photos.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -208,14 +268,13 @@ class UserViewSet(viewsets.ModelViewSet):
             best_pic_file.seek(0)
         user.profile_picture = best_pic_file
 
-        avg_emb = np.mean(np.array(valid_embeddings, dtype=np.float32), axis=0)
-        norm = np.linalg.norm(avg_emb)
-        if norm > 0:
-            avg_emb = avg_emb / norm
-        # Multi-angle biometric bank: store all individual angles + centroid
-        all_embs = [e for e in valid_embeddings]
-        all_embs.append(avg_emb.tolist())
-        user.face_embedding = all_embs
+        selected = select_diverse_embeddings(
+            candidate_templates,
+            max_count=MAX_EMBEDDINGS_PER_STUDENT,
+            dup_threshold=DUPLICATE_SIMILARITY_THRESHOLD,
+        )
+        user._pending_registry_templates = selected
+        user.face_embedding = [t['embedding'] for t in selected]
         return None
 
     @action(detail=False, methods=['post'], url_path='admin-create-user')
@@ -277,6 +336,7 @@ class UserViewSet(viewsets.ModelViewSet):
             return photo_err
 
         user.save()
+        self._sync_user_to_local_registry(user, getattr(user, '_pending_registry_templates', None))
         try:
             from .supabase_sync import push_user_to_supabase
             push_user_to_supabase(user)
@@ -336,6 +396,7 @@ class UserViewSet(viewsets.ModelViewSet):
             return photo_err
 
         user.save()
+        self._sync_user_to_local_registry(user, getattr(user, '_pending_registry_templates', None))
         try:
             from .supabase_sync import push_user_to_supabase
             push_user_to_supabase(user)
@@ -395,66 +456,131 @@ class UserViewSet(viewsets.ModelViewSet):
                     import json
                     raw_embedding = json.loads(raw_embedding)
             except Exception:
-                pass
+                return Response({'error': 'Invalid embedding format.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            existing = student.face_embedding or []
-            if isinstance(existing, list) and len(existing) > 0 and isinstance(existing[0], list):
-                existing.append(raw_embedding)
-            elif isinstance(existing, list) and len(existing) == 128:
-                existing = [existing, raw_embedding]
-            else:
-                existing = [raw_embedding]
+            normed = l2_normalize(raw_embedding)
+            if normed is None or normed.shape[0] != FACE_EMBEDDING_DIM:
+                return Response(
+                    {'error': f'Expected a valid {FACE_EMBEDDING_DIM}-D InsightFace embedding vector.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-            student.face_embedding = existing
-            student.save()
+            import hashlib
+            existing_vectors = _parse_embedding_bank(student.face_embedding)
+            candidates = [
+                {
+                    'embedding': v.tolist(),
+                    'quality_score': 0.8,
+                    'source_path': 'existing',
+                    'image_sha256': hashlib.sha256(v.tobytes()).hexdigest(),
+                }
+                for v in existing_vectors
+            ]
+            candidates.append({
+                'embedding': normed.tolist(),
+                'quality_score': 0.9,
+                'source_path': 'camera_link',
+                'image_sha256': hashlib.sha256(normed.tobytes()).hexdigest(),
+            })
+            selected = select_diverse_embeddings(
+                candidates,
+                max_count=MAX_EMBEDDINGS_PER_STUDENT,
+                dup_threshold=DUPLICATE_SIMILARITY_THRESHOLD,
+            )
+            student.face_embedding = [t['embedding'] for t in selected]
+            student.save(update_fields=['face_embedding'])
+            self._sync_user_to_local_registry(student, selected)
             return Response({
-                'message': f"Successfully linked camera face vector to {student.username}!",
+                'message': f"Successfully linked 512-D InsightFace vector to {student.username}!",
                 'student_id': student.id,
                 'has_registered_face': True,
                 'user': self.get_serializer(student).data,
-                'angles_enrolled': len(existing)
+                'angles_enrolled': len(selected)
             }, status=status.HTTP_200_OK)
 
         if not photos:
             return Response({'error': 'No photo uploaded. Please provide photo file(s) or embedding.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        valid_embeddings = []
-        last_photo_file = photos[-1]
+        import hashlib
+        candidate_templates = []
+        last_photo_file = None
+        last_reason = 'No valid face detected in any of the uploaded registration photos.'
 
-        for p_file in photos:
+        for idx, p_file in enumerate(photos):
             photo_bytes = p_file.read()
             img = decode_image_with_exif(photo_bytes)
             if img is None:
+                last_reason = 'Uploaded photo could not be decoded.'
                 continue
 
-            encs = generate_image_encodings(img)
-            if encs and len(encs) > 0:
-                primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-                valid_embeddings.append(primary_enc)
+            faces = analyze_faces(img, strict_quality=True)
+            if not faces:
+                last_reason = 'No clear, well-lit face detected in the uploaded photo(s).'
+                continue
+            if len(faces) > 1:
+                last_reason = 'Multiple faces detected in registration photo. Upload a single-person photo.'
+                continue
 
-        if not valid_embeddings:
-            return Response({'error': 'No valid face detected in any of the uploaded registration photos.'}, status=status.HTTP_400_BAD_REQUEST)
+            face = faces[0]
+            candidate_templates.append({
+                'embedding': face['embedding'],
+                'det_score': face['det_score'],
+                'blur_score': face['blur_score'],
+                'face_width': face['face_width'],
+                'face_height': face['face_height'],
+                'quality_score': face['quality_score'],
+                'source_path': getattr(p_file, 'name', f'register_{idx}.jpg'),
+                'image_sha256': hashlib.sha256(photo_bytes).hexdigest(),
+            })
+            last_photo_file = p_file
 
-        # Compute L2-normalized master centroid embedding across all registration photos
-        avg_emb = np.mean(np.array(valid_embeddings, dtype=np.float32), axis=0)
-        norm = np.linalg.norm(avg_emb)
-        if norm > 0:
-            avg_emb = avg_emb / norm
+        if not candidate_templates:
+            return Response({'error': last_reason}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Multi-angle biometric bank: store all individual angles + centroid
-        all_embs = [e for e in valid_embeddings]
-        all_embs.append(avg_emb.tolist())
-        student.face_embedding = all_embs
-        student.profile_picture = last_photo_file
+        selected = select_diverse_embeddings(
+            candidate_templates,
+            max_count=MAX_EMBEDDINGS_PER_STUDENT,
+            dup_threshold=DUPLICATE_SIMILARITY_THRESHOLD,
+        )
+        student.face_embedding = [t['embedding'] for t in selected]
+        if last_photo_file is not None:
+            if hasattr(last_photo_file, 'seek'):
+                last_photo_file.seek(0)
+            student.profile_picture = last_photo_file
         student.save()
+        self._sync_user_to_local_registry(student, selected)
 
         return Response({
-            'message': f'Face embedding successfully registered for {student.username} using {len(valid_embeddings)} photo(s)!',
+            'message': f'InsightFace 512-D face embedding successfully registered for {student.username} using {len(candidate_templates)} photo(s)!',
             'student_id': student.id,
             'has_registered_face': True,
             'user': self.get_serializer(student).data,
-            'photos_processed': len(valid_embeddings),
-            'angles_enrolled': len(all_embs)
+            'photos_processed': len(candidate_templates),
+            'angles_enrolled': len(selected)
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='sync-enrollments')
+    def sync_enrollments(self, request):
+        """Retrieves enrolled student photos from Supabase and updates the local InsightFace registry."""
+        from .supabase_enrollment import sync_enrollments_from_supabase
+        class_id = request.data.get('class_id')
+        force = str(request.data.get('force', 'false')).lower() in ('true', '1', 'yes')
+        try:
+            clean_class_id = int(class_id) if class_id not in (None, '', 'null', 'undefined') else None
+        except (ValueError, TypeError):
+            clean_class_id = None
+        try:
+            report = sync_enrollments_from_supabase(class_id=clean_class_id, force=force)
+            return Response(report, status=status.HTTP_200_OK)
+        except Exception as exc:
+            return Response({'error': f'Enrollment sync failed: {exc}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=False, methods=['get'], url_path='registry-status')
+    def registry_status(self, request):
+        """Returns local InsightFace model cache and persistent student registry stats."""
+        return Response({
+            'engine': get_engine_diagnostics(),
+            'registry': get_local_registry().get_stats(),
         }, status=status.HTTP_200_OK)
 
 
@@ -515,11 +641,10 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
     def kiosk_check_in(self, request):
         """
         Lightweight single-frame 1-by-1 walk-up attendance check-in.
-        Detects face(s) in the live camera frame, matches strictly within the selected class,
-        upserts PRESENT AttendanceLog for the active session_slot, and returns immediate feedback.
+        Detects face(s) in the live camera frame, matches strictly within the selected class
+        using InsightFace cosine similarity + margin validation, upserts PRESENT AttendanceLog
+        for the active session_slot, and returns immediate feedback.
         """
-        from .ai_engine import decode_image_with_exif, generate_image_encodings, match_face_to_students
-
         clean_class_id, clean_subject_id, session_slot, err_resp = self._resolve_attendance_scope(request)
         if err_resp is not None:
             return err_resp
@@ -528,10 +653,10 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
         if not photo:
             return Response({'error': 'A camera frame image is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        students_qs = CustomUser.objects.filter(role='STUDENT')
+        students_qs = CustomUser.objects.filter(role='STUDENT', is_active=True)
         match_candidates = list(students_qs.filter(student_class_id=clean_class_id) if clean_class_id else students_qs)
 
-        img = decode_image_with_exif(photo.read(), max_dim=640)
+        img = decode_image_with_exif(photo.read(), max_dim=800)
         if img is None:
             return Response({'matched': False, 'faces_detected': 0, 'matches': [], 'message': 'Invalid image frame.'}, status=status.HTTP_200_OK)
 
@@ -548,10 +673,13 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
         matches = []
         seen_ids = set()
         closest_hint = None
+        rejected_statuses = []
 
         for bbox, vec in encs:
-            best_stu, dist, conf, closest_stu, _ = match_face_to_students(vec, match_candidates)
-            if best_stu and best_stu.id not in seen_ids:
+            res = match_face_to_students_detailed(vec, match_candidates, class_id=clean_class_id)
+            best_stu = res['matched_student']
+            closest_stu = res['closest_student']
+            if res['status'] == 'MATCHED' and best_stu and best_stu.id not in seen_ids:
                 seen_ids.add(best_stu.id)
                 eff_class_id = clean_class_id or best_stu.student_class_id or 1
                 filter_kwargs = {
@@ -566,7 +694,7 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                 if existing_log:
                     existing_log.status = 'PRESENT'
                     existing_log.verification_method = 'FACE_RECOGNITION'
-                    existing_log.confidence_score = max(float(existing_log.confidence_score or 0.0), float(conf))
+                    existing_log.confidence_score = max(float(existing_log.confidence_score or 0.0), float(res['confidence']))
                     existing_log.save(update_fields=['status', 'verification_method', 'confidence_score'])
                 else:
                     AttendanceLog.objects.create(
@@ -577,7 +705,7 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                         date=today,
                         status='PRESENT',
                         verification_method='FACE_RECOGNITION',
-                        confidence_score=float(conf),
+                        confidence_score=float(res['confidence']),
                     )
                 full_name = best_stu.get_full_name() or best_stu.username
                 matches.append({
@@ -585,18 +713,23 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                     'username': best_stu.username,
                     'name': full_name,
                     'roll_number': best_stu.roll_number or '',
-                    'confidence': round(float(conf), 4),
-                    'distance': dist,
+                    'confidence': res['confidence'],
+                    'similarity': res['similarity'],
+                    'distance': res['distance'],
+                    'margin': res['margin'],
                     'already_marked': already_marked,
                 })
-            elif closest_stu and not closest_hint:
-                closest_hint = closest_stu.get_full_name() or closest_stu.username
+            else:
+                rejected_statuses.append(res['status'])
+                if closest_stu and not closest_hint:
+                    closest_hint = closest_stu.get_full_name() or closest_stu.username
 
         return Response({
             'matched': len(matches) > 0,
             'faces_detected': len(encs),
             'matches': matches,
             'closest_hint': closest_hint,
+            'rejected_statuses': rejected_statuses,
             'session_slot': session_slot,
             'date': str(today),
         }, status=status.HTTP_200_OK)
@@ -612,12 +745,16 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
             if not photos:
                 return Response({'error': 'At least one photo file is required for AI attendance scanning.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            # 1. Fetch class-scoped enrolled students strictly from the unified database
-            students_qs = CustomUser.objects.filter(role='STUDENT')
-            if clean_class_id:
-                match_candidates = list(students_qs.filter(student_class_id=clean_class_id))
-            else:
-                match_candidates = list(students_qs)
+            # 1. Fetch class-scoped enrolled students (falling back to LocalFaceRegistry if DB unreachable)
+            match_candidates = None
+            try:
+                students_qs = CustomUser.objects.filter(role='STUDENT', is_active=True)
+                if clean_class_id:
+                    match_candidates = list(students_qs.filter(student_class_id=clean_class_id))
+                else:
+                    match_candidates = list(students_qs)
+            except Exception:
+                match_candidates = None
 
             total_photos = len(photos)
 
@@ -641,12 +778,13 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
                     except Exception:
                         pass
                     import time
-                    time.sleep(0.3)
+                    time.sleep(0.15)
 
             photo_bytes_list = [p.read() for p in photos]
             draft_result = process_classroom_photos(
                 photo_bytes_list,
-                match_candidates,
+                class_students=match_candidates,
+                class_id=clean_class_id,
                 progress_callback=ws_progress_callback
             )
 
@@ -960,309 +1098,106 @@ def frontend_view(request):
 
 def debug_engine(request):
     """
-    Zero-guesswork AI & Biometric diagnostics endpoint.
-    Exposes live versions of dlib, face_recognition, threshold, and enrolled embeddings.
+    Zero-guesswork AI & Biometric diagnostics endpoint for InsightFace (buffalo_l).
+    Exposes runtime versions, ONNX Runtime providers, thresholds, and enrolled 512-D embeddings.
     """
-    info = {
-        "threshold_env": os.getenv("FACE_MATCH_THRESHOLD"),
-        "active_threshold": MATCH_THRESHOLD,
-    }
+    info = get_engine_diagnostics()
+    info["registry"] = get_local_registry().get_stats()
 
-    # 1. Check AI Libraries
     try:
-        import numpy as np
         info["numpy_version"] = np.__version__
-    except Exception as e:
-        info["numpy_error"] = str(e)
-
-    try:
-        import dlib
-        info["dlib_version"] = dlib.__version__
-    except Exception as e:
-        info["dlib_error"] = str(e)
-
-    try:
-        import face_recognition
-        info["face_recognition_status"] = "ok"
-        info["face_recognition_version"] = getattr(face_recognition, '__version__', 'unknown')
-    except Exception as e:
-        info["face_recognition_error"] = str(e)
-
-    try:
-        import cv2
         info["cv2_version"] = cv2.__version__
+        import insightface
+        import onnxruntime
+        info["insightface_version"] = getattr(insightface, '__version__', 'unknown')
+        info["onnxruntime_version"] = getattr(onnxruntime, '__version__', 'unknown')
     except Exception as e:
-        info["cv2_error"] = str(e)
+        info["lib_error"] = str(e)
 
-    # 2. Check Database Engine & Users
     info["db_engine"] = settings.DATABASES.get('default', {}).get('ENGINE', 'unknown')
 
-    from .models import CustomUser
     students = list(CustomUser.objects.filter(role__iexact='STUDENT'))
     info["total_students"] = len(students)
-
-    def _get_primary_vec(emb):
-        if not emb:
-            return None
-        if isinstance(emb, list) and len(emb) > 0:
-            if isinstance(emb[0], list):
-                return emb[0]
-            return emb
-        return None
 
     student_rows = []
     student_vecs = {}
     for u in students:
-        emb = u.face_embedding
-        vec = _get_primary_vec(emb)
-        num_angles = len(emb) if (isinstance(emb, list) and len(emb) > 0 and isinstance(emb[0], list)) else (1 if emb else 0)
-
-        # Check profile pic on disk
+        bank = _parse_embedding_bank(u.face_embedding)
+        if not bank:
+            bank = _parse_embedding_bank(get_local_registry().get_student_vectors(u.id))
+        vec = bank[0] if bank else None
         pic_str = str(u.profile_picture) if u.profile_picture else ""
-        pic_exists = False
-        if pic_str:
-            clean_pic = pic_str.replace('\\', '/').lstrip('/')
-            cand_paths = [
-                os.path.join(str(settings.MEDIA_ROOT), clean_pic),
-                os.path.join(str(settings.MEDIA_ROOT), 'profiles', os.path.basename(clean_pic)),
-                os.path.join(str(settings.BASE_DIR), 'media', clean_pic),
-                os.path.join(str(settings.BASE_DIR), 'media', 'profiles', os.path.basename(clean_pic)),
-                os.path.join('/app', 'media', clean_pic),
-                os.path.join('/app', 'media', 'profiles', os.path.basename(clean_pic)),
-            ]
-            pic_exists = any(os.path.exists(p) for p in cand_paths)
-
         student_rows.append({
             "id": u.id,
             "username": u.username,
             "roll": u.roll_number,
             "class_id": u.student_class_id,
-            "has_embedding": bool(emb),
-            "num_angles": num_angles,
-            "dim": len(vec) if vec else 0,
-            "first3": [round(float(x), 4) for x in vec[:3]] if vec else None,
+            "has_embedding": bool(bank),
+            "num_angles": len(bank),
+            "dim": int(vec.shape[0]) if vec is not None else 0,
+            "first3": [round(float(x), 4) for x in vec[:3]] if vec is not None else None,
             "profile_picture": pic_str,
-            "profile_picture_exists": pic_exists,
         })
-        if vec and len(vec) == 128:
-            student_vecs[u.username] = np.array(vec, dtype=np.float32)
+        if vec is not None and vec.shape[0] == FACE_EMBEDDING_DIM:
+            student_vecs[u.username] = vec
 
     info["students"] = student_rows
 
-    # 3. Cross-distances between enrolled students
-    cross_dists = {}
+    cross_sims = {}
     usernames = list(student_vecs.keys())
     for i in range(len(usernames)):
         for j in range(i + 1, len(usernames)):
             u1, u2 = usernames[i], usernames[j]
-            d = float(np.linalg.norm(student_vecs[u1] - student_vecs[u2]))
-            cross_dists[f"{u1}_vs_{u2}"] = round(d, 4)
-    info["cross_distances"] = cross_dists
-
-    # 4. In-depth on-the-fly extraction test & trace for Ayush.jpeg
-    ayush_trace = {}
-    try:
-        cand_paths = [
-            os.path.join(str(settings.MEDIA_ROOT), 'profiles', 'Ayush.jpeg'),
-            os.path.join(str(settings.MEDIA_ROOT), 'profiles', 'ayush.jpeg'),
-            os.path.join(str(settings.MEDIA_ROOT), 'Ayush.jpeg'),
-            os.path.join(str(settings.BASE_DIR), 'media', 'profiles', 'Ayush.jpeg'),
-            os.path.join('/app', 'media', 'profiles', 'Ayush.jpeg'),
-        ]
-        found_cand = None
-        for p in cand_paths:
-            if os.path.exists(p):
-                found_cand = p
-                break
-        ayush_trace["checked_paths"] = cand_paths
-        ayush_trace["found_cand_path"] = found_cand
-
-        if found_cand:
-            ayush_trace["file_size_bytes"] = os.path.getsize(found_cand)
-            with open(found_cand, 'rb') as f:
-                b = f.read()
-
-            from .ai_engine import decode_image_with_exif
-            img = decode_image_with_exif(b, max_dim=800)
-            ayush_trace["decoded_img_shape"] = list(img.shape) if img is not None else None
-            ayush_trace["decoded_img_dtype"] = str(img.dtype) if img is not None else None
-            ayush_trace["decoded_img_c_contiguous"] = bool(img.flags['C_CONTIGUOUS']) if img is not None else None
-
-            import face_recognition
-            from .ai_engine import detect_yunet_locations
-            target_locs, _ = detect_yunet_locations(img)
-            ayush_trace["yunet_locs"] = target_locs
-
-            if target_locs:
-                encs = face_recognition.face_encodings(img, known_face_locations=target_locs)
-                ayush_trace["encodings_len"] = len(encs)
-                if encs:
-                    fresh_ayush_vec = encs[0].astype(np.float32).tolist()
-                    info["ayush_file_extraction"] = "SUCCESS"
-                    info["ayush_file_first3"] = [round(float(x), 4) for x in fresh_ayush_vec[:3]]
-                    if "ayush_nyas" in student_vecs:
-                        d = float(np.linalg.norm(student_vecs["ayush_nyas"] - np.array(fresh_ayush_vec, dtype=np.float32)))
-                        info["ayush_stored_vs_file_distance"] = round(d, 4)
-                        info["ayush_matches_self"] = (d < MATCH_THRESHOLD)
-            else:
-                info["ayush_file_extraction"] = "FAILED (no face detected by YuNet)"
-        else:
-            info["ayush_file_extraction"] = "FAILED (file not found on disk)"
-    except Exception as e_tr:
-        ayush_trace["trace_exception"] = str(e_tr)
-        import traceback
-        ayush_trace["traceback"] = traceback.format_exc()
-        info["ayush_file_extraction"] = f"EXCEPTION: {e_tr}"
-
-    info["ayush_trace"] = ayush_trace
+            sim = float(np.dot(student_vecs[u1], student_vecs[u2]))
+            cross_sims[f"{u1}_vs_{u2}"] = round(sim, 4)
+    info["cross_similarities"] = cross_sims
 
     return JsonResponse(info, json_dumps_params={'indent': 2})
 
 
-import hashlib
-from PIL import Image, ImageOps
-
-try:
-    import resource
-    def rss_mb(): return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
-except ImportError:  # Windows
-    def rss_mb(): return None
-
 def debug_face_trace(request):
     """
-    Claude diagnostic: inspects exact file on disk, sha256 hash, PIL decode,
-    and face_locations at max_dim 1600 vs 800 with peak RSS memory usage.
+    Diagnostic endpoint tracing InsightFace (buffalo_l) detection on Ayush.jpeg at max_dim 1600 vs 800.
     """
-    from .models import CustomUser
+    import hashlib
     u = CustomUser.objects.filter(username="ayush_nyas").first()
     if not u:
         return JsonResponse({"error": "User ayush_nyas not found in database"}, status=404)
-    out = {}
-    path = None
-    try:
-        try:
-            path = u.profile_picture.path
-        except Exception:
-            path = None
-        if not path or not os.path.exists(path):
-            candidates = [
-                os.path.join(str(settings.MEDIA_ROOT), 'profiles', 'Ayush.jpeg'),
-                os.path.join(str(settings.MEDIA_ROOT), 'profiles', 'ayush.jpeg'),
-                os.path.join(str(settings.BASE_DIR), 'media', 'profiles', 'Ayush.jpeg'),
-                os.path.join('/app', 'media', 'profiles', 'Ayush.jpeg'),
-            ]
-            for c in candidates:
-                if os.path.exists(c):
-                    path = c
-                    break
-        if not path or not os.path.exists(path):
-            out["load_error"] = "File not found on disk."
-            return JsonResponse(out)
 
-        raw = open(path, "rb").read()
-        out.update(path=path, size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()[:16])
-        out["numpy_version"] = np.__version__
-        img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-        out["pil_size"] = img.size
-    except Exception as e:
-        out["load_error"] = repr(e)
-        return JsonResponse(out)
+    candidates = [
+        os.path.join(str(settings.MEDIA_ROOT), 'profiles', 'Ayush.jpeg'),
+        os.path.join(str(settings.BASE_DIR), 'media', 'profiles', 'Ayush.jpeg'),
+    ]
+    path = next((c for c in candidates if os.path.exists(c)), None)
+    if not path:
+        return JsonResponse({"load_error": "Ayush.jpeg not found on disk."})
 
-    from .ai_engine import detect_yunet_locations
+    raw = open(path, "rb").read()
+    out = {
+        "path": path,
+        "size_bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest()[:16],
+        "numpy_version": np.__version__,
+    }
     for max_dim in (1600, 800):
-        try:
-            im = img.copy()
-            im.thumbnail((max_dim, max_dim))
-            arr = np.ascontiguousarray(np.array(im), dtype=np.uint8)
-            arr = ensure_8bit_rgb(arr)
-            boxes, _ = detect_yunet_locations(arr)
-            out[f"max{max_dim}"] = {
-                "shape": list(arr.shape),
-                "faces_yunet": len(boxes),
-                "box": boxes[0] if boxes else None
-            }
-        except Exception as e:
-            out[f"max{max_dim}"] = {"error": repr(e)}
-        out[f"max{max_dim}_peak_rss_mb"] = rss_mb()
+        img = decode_image_with_exif(raw, max_dim=max_dim)
+        faces = analyze_faces(img, strict_quality=False) if img is not None else []
+        out[f"max{max_dim}"] = {
+            "shape": list(img.shape) if img is not None else None,
+            "faces_insightface": len(faces),
+            "det_score": faces[0]["det_score"] if faces else None,
+            "box": faces[0]["bbox"] if faces else None,
+        }
     return JsonResponse(out, json_dumps_params={'indent': 2})
 
 
 def re_enroll_students_view(request):
     """
-    Re-extracts pure 128-D face embeddings from original on-disk profile photos
-    for all students, replacing collapsed/synthetic baseline embeddings.
+    Triggers full Supabase enrollment sync using InsightFace (buffalo_l).
     """
-    from .models import CustomUser
-    import face_recognition
-    from PIL import Image, ImageOps
-
-    results = {}
-    students_config = [
-        ('shinjan_paul', ['profiles/ShinjanPaul.jpeg', 'ShinjanPaul.jpeg']),
-        ('ayush_nyas', ['profiles/Ayush.jpeg', 'Ayush.jpeg']),
-        ('biswajit_sinha', ['profiles/4.jpeg', '4.jpeg']),
-        ('Sourjya_Saha', ['profiles/Sourjya4_AoHEmsE.jpeg', 'Sourjya4_AoHEmsE.jpeg']),
-    ]
-
-    for uname, rel_candidates in students_config:
-        st = CustomUser.objects.filter(username__iexact=uname).first()
-        if not st:
-            continue
-
-        found_file = None
-        for rel in rel_candidates:
-            cand_paths = [
-                os.path.join(str(settings.MEDIA_ROOT), rel),
-                os.path.join(str(settings.MEDIA_ROOT), 'profiles', os.path.basename(rel)),
-                os.path.join(str(settings.BASE_DIR), 'media', rel),
-                os.path.join(str(settings.BASE_DIR), 'media', 'profiles', os.path.basename(rel)),
-                os.path.join('/app', 'media', rel),
-                os.path.join('/app', 'media', 'profiles', os.path.basename(rel)),
-            ]
-            for c in cand_paths:
-                if os.path.exists(c):
-                    found_file = c
-                    break
-            if found_file:
-                break
-
-        if not found_file:
-            results[uname] = "File not found on disk"
-            continue
-
-        try:
-            pil_img = ImageOps.exif_transpose(Image.open(found_file)).convert("RGB")
-            pil_img.thumbnail((800, 800))
-            arr = np.ascontiguousarray(np.array(pil_img), dtype=np.uint8)
-            arr = ensure_8bit_rgb(arr)
-            from .ai_engine import detect_yunet_locations
-            locs, _ = detect_yunet_locations(arr)
-            if locs:
-                encs = face_recognition.face_encodings(arr, known_face_locations=locs)
-                if encs:
-                    clean_vec = encs[0].astype(np.float32).tolist()
-                    st.face_embedding = [clean_vec]
-                    st.save(update_fields=['face_embedding'])
-                    results[uname] = {
-                        "status": "SUCCESS",
-                        "first3": [round(float(x), 4) for x in clean_vec[:3]],
-                        "file": os.path.basename(found_file)
-                    }
-                else:
-                    results[uname] = "No encoding generated"
-            else:
-                results[uname] = "No face located in photo"
-        except Exception as e:
-            results[uname] = f"Error: {e}"
-
-    # Hammad has no profile picture: clear embedding so it doesn't falsely mirror Shinjan
-    st_hammad = CustomUser.objects.filter(username__iexact='hammad_akhter').first()
-    if st_hammad:
-        st_hammad.face_embedding = None
-        st_hammad.save(update_fields=['face_embedding'])
-        results['hammad_akhter'] = "Cleared collapsed embedding (no photo registered)"
-
-    return JsonResponse({"re_enrolled": results}, json_dumps_params={'indent': 2})
+    from .supabase_enrollment import sync_enrollments_from_supabase
+    report = sync_enrollments_from_supabase(force=True)
+    return JsonResponse({"re_enrolled": report}, json_dumps_params={'indent': 2})
 
 
 

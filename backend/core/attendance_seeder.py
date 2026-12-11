@@ -8,9 +8,9 @@ from .models import CustomUser, StudentClass, Subject, AttendanceLog
 
 def extract_face_embedding_from_file(rel_path):
     """
-    Extracts 128-D face embedding using VeriFace AI engine (with EXIF camera rotation correction,
-    multi-path candidate discovery, HOG upsampled face detector, and 128-D ResNet encoder).
-    Returns 128-D list or None.
+    Extracts normalized 512-D face embedding using InsightFace (buffalo_l) with EXIF camera
+    rotation correction and multi-path candidate discovery.
+    Returns 512-D list or None.
     """
     if not rel_path:
         return None
@@ -67,16 +67,15 @@ def extract_face_embedding_from_file(rel_path):
         with open(full_path, 'rb') as f:
             photo_bytes = f.read()
 
-        img = decode_image_with_exif(photo_bytes, max_dim=800)
+        img = decode_image_with_exif(photo_bytes, max_dim=1280)
         if img is None:
             return None
 
         # 1. Try full-frame face encodings directly
         encs = generate_image_encodings(img)
         if encs and len(encs) > 0:
-            # Pick largest face in profile photo if multiple detected
             best_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-            print(f"[AI] Extracted 128-D embedding directly from {os.path.basename(full_path)}")
+            print(f"[AI] Extracted 512-D InsightFace embedding directly from {os.path.basename(full_path)}")
             return best_enc
 
         # 2. Fallback to detect largest face + crop + generate embedding
@@ -87,7 +86,7 @@ def extract_face_embedding_from_file(rel_path):
             if crop is not None:
                 emb = generate_embedding(crop)
                 if emb:
-                    print(f"[AI] Extracted 128-D embedding via cropped face from {os.path.basename(full_path)}")
+                    print(f"[AI] Extracted 512-D InsightFace embedding via cropped face from {os.path.basename(full_path)}")
                     return emb
 
     except Exception as e:

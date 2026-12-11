@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 import io
+from pathlib import Path
 from PIL import Image
 from django.test import TestCase
 from django.utils import timezone
@@ -9,45 +10,74 @@ from rest_framework.test import APIClient
 from rest_framework import status
 from .models import CustomUser, AttendanceLog, Task, Submission, StudentClass, Subject
 from .ai_engine import (
-    detect_all_faces, crop_and_preprocess_face, generate_embedding,
-    euclidean_distance, match_face_to_students, process_classroom_photos
+    FACE_EMBEDDING_DIM,
+    MATCH_MARGIN,
+    MATCH_THRESHOLD,
+    cosine_distance,
+    cosine_similarity,
+    crop_and_preprocess_face,
+    decode_image_with_exif,
+    detect_all_faces,
+    generate_embedding,
+    generate_image_encodings,
+    get_engine_diagnostics,
+    l2_normalize,
+    match_face_to_students,
+    match_face_to_students_detailed,
+    process_classroom_photos,
+    select_diverse_embeddings,
 )
 
 
-def create_synthetic_face_image(num_faces=1):
-    """Utility helper to generate synthetic image with faces for unit testing"""
-    img = np.zeros((480, 640, 3), dtype=np.uint8)
-    img[:] = (30, 30, 45)
+PROFILES_DIR = Path(__file__).resolve().parent.parent / 'media' / 'profiles'
 
-    centers = [(200, 240), (440, 240)] if num_faces == 2 else [(320, 240)]
-    for i in range(min(num_faces, 2)):
-        cx, cy = centers[i]
-        # Draw face oval
-        cv2.ellipse(img, (cx, cy), (80, 110), 0, 0, 360, (220, 220, 220), -1)
-        # Eyes
-        cv2.circle(img, (cx - 30, cy - 25), 10, (50, 50, 50), -1)
-        cv2.circle(img, (cx + 30, cy - 25), 10, (50, 50, 50), -1)
-        # Mouth
-        cv2.ellipse(img, (cx, cy + 35), (30, 15), 0, 0, 180, (50, 50, 50), 3)
 
-    _, encoded = cv2.imencode('.jpg', img)
-    return encoded.tobytes()
+def _load_sample_photo_bytes(filename='Ayush.jpeg'):
+    path = PROFILES_DIR / filename
+    if not path.exists():
+        return None
+    return path.read_bytes()
+
+
+def create_two_face_collage_bytes():
+    """Creates a real multi-face image by placing two distinct real student photos side by side."""
+    p1 = _load_sample_photo_bytes('Ayush.jpeg')
+    p2 = _load_sample_photo_bytes('ShinjanPaul.jpeg')
+    if not p1 or not p2:
+        return None
+    img1 = decode_image_with_exif(p1, max_dim=640)
+    img2 = decode_image_with_exif(p2, max_dim=640)
+    h = min(img1.shape[0], img2.shape[0])
+    img1_r = cv2.resize(img1, (int(img1.shape[1] * h / img1.shape[0]), h))
+    img2_r = cv2.resize(img2, (int(img2.shape[1] * h / img2.shape[0]), h))
+    collage = np.hstack([img1_r, img2_r])
+    ok, encoded = cv2.imencode('.jpg', collage)
+    return encoded.tobytes() if ok else None
+
+
+def _make_unit_vec(seed: int) -> list:
+    rng = np.random.default_rng(seed)
+    vec = rng.standard_normal(FACE_EMBEDDING_DIM).astype(np.float32)
+    vec /= np.linalg.norm(vec)
+    return vec.tolist()
 
 
 class FaceRecognitionAIEngineTestCase(TestCase):
     def test_01_face_detection_single_face(self):
-        img_bytes = create_synthetic_face_image(num_faces=1)
-        nparr = np.frombuffer(img_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        raw = _load_sample_photo_bytes('Ayush.jpeg')
+        if not raw:
+            self.skipTest('Sample student photo Ayush.jpeg not present on disk')
+        img = decode_image_with_exif(raw)
         faces = detect_all_faces(img)
-        self.assertGreaterEqual(len(faces), 1)
+        self.assertEqual(len(faces), 1)
 
     def test_02_face_detection_multiple_faces(self):
-        img_bytes = create_synthetic_face_image(num_faces=2)
-        nparr = np.frombuffer(img_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        collage_bytes = create_two_face_collage_bytes()
+        if not collage_bytes:
+            self.skipTest('Sample student photos not present on disk')
+        img = decode_image_with_exif(collage_bytes, max_dim=1280)
         faces = detect_all_faces(img)
-        self.assertGreaterEqual(len(faces), 1)
+        self.assertEqual(len(faces), 2)
 
     def test_03_no_face_image(self):
         blank = np.zeros((480, 640, 3), dtype=np.uint8)
@@ -55,27 +85,52 @@ class FaceRecognitionAIEngineTestCase(TestCase):
         self.assertEqual(len(faces), 0)
 
     def test_04_invalid_image_handling(self):
-        nparr = np.frombuffer(b"invalid_corrupt_data", np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        img = decode_image_with_exif(b"invalid_corrupt_data")
         self.assertIsNone(img)
 
     def test_05_and_06_embedding_generation_dimension_and_format(self):
-        img = np.zeros((160, 160, 3), dtype=np.uint8)
+        raw = _load_sample_photo_bytes('Ayush.jpeg')
+        if not raw:
+            self.skipTest('Sample student photo Ayush.jpeg not present on disk')
+        img = decode_image_with_exif(raw)
         emb = generate_embedding(img)
-        self.assertEqual(len(emb), 128)
+        self.assertEqual(len(emb), 512)
         self.assertIsInstance(emb[0], float)
+        self.assertAlmostEqual(float(np.linalg.norm(emb)), 1.0, places=4)
 
     def test_07_same_person_matching(self):
-        emb1 = [0.1] * 128
-        emb2 = [0.1] * 128
-        dist = euclidean_distance(emb1, emb2)
-        self.assertAlmostEqual(dist, 0.0)
+        emb1 = _make_unit_vec(101)
+        sim = cosine_similarity(emb1, emb1)
+        self.assertAlmostEqual(sim, 1.0, places=4)
+        self.assertAlmostEqual(cosine_distance(emb1, emb1), 0.0, places=4)
 
-    def test_08_different_person_rejection(self):
-        emb1 = [0.5] * 128
-        emb2 = [-0.5] * 128
-        dist = euclidean_distance(emb1, emb2)
-        self.assertGreater(dist, 0.9)
+    def test_08_different_person_and_legacy_128d_rejection(self):
+        emb1 = _make_unit_vec(1)
+        emb2 = (-np.array(emb1, dtype=np.float32)).tolist()
+        sim = cosine_similarity(emb1, emb2)
+        self.assertLess(sim, 0.0)
+        # Incompatible 128-D legacy dlib vectors must be rejected cleanly
+        legacy_128 = [0.1] * 128
+        self.assertEqual(cosine_similarity(emb1, legacy_128), -1.0)
+
+    def test_08b_unknown_and_ambiguous_rejection(self):
+        stu1 = type('Stu', (), {'id': 1, 'username': 'u1', 'first_name': 'U', 'last_name': '1', 'roll_number': 'R1', 'face_embedding': [_make_unit_vec(10)], 'profile_picture': None})()
+        stu2 = type('Stu', (), {'id': 2, 'username': 'u2', 'first_name': 'U', 'last_name': '2', 'roll_number': 'R2', 'face_embedding': [_make_unit_vec(20)], 'profile_picture': None})()
+
+        # Unknown query orthogonal/unrelated to both students
+        unknown_q = _make_unit_vec(999)
+        res_unk = match_face_to_students_detailed(unknown_q, class_students=[stu1, stu2], threshold=0.42, margin=0.08)
+        self.assertEqual(res_unk['status'], 'UNKNOWN')
+        self.assertIsNone(res_unk['matched_student'])
+
+        # Ambiguous query right between two nearly identical templates
+        v1 = np.array(stu1.face_embedding[0], dtype=np.float32)
+        v2 = l2_normalize(v1 + 0.05 * np.array(stu2.face_embedding[0], dtype=np.float32))
+        stu2_close = type('Stu', (), {'id': 2, 'username': 'u2', 'first_name': 'U', 'last_name': '2', 'roll_number': 'R2', 'face_embedding': [v2.tolist()], 'profile_picture': None})()
+        midpoint = l2_normalize(v1 + v2)
+        res_amb = match_face_to_students_detailed(midpoint, class_students=[stu1, stu2_close], threshold=0.42, margin=0.08)
+        self.assertEqual(res_amb['status'], 'AMBIGUOUS')
+        self.assertIsNone(res_amb['matched_student'])
 
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -115,26 +170,28 @@ class AttendanceAPITestCase(TestCase):
             student_class=self.class_it3, teacher=self.other_teacher,
         )
 
-        # Create students in CSE-A
-        dummy_emb = generate_embedding(np.zeros((160, 160, 3), dtype=np.uint8))
+        # Create students in CSE-A with valid 512-D embeddings
+        dummy_emb1 = [_make_unit_vec(1001)]
         self.student1 = CustomUser.objects.create_user(
             username='student1', role='STUDENT',
-            roll_number='ROLL01', student_class=self.class_csea, face_embedding=dummy_emb
+            roll_number='ROLL01', student_class=self.class_csea, face_embedding=dummy_emb1
         )
         self.student1.set_unusable_password()
         self.student1.save()
 
+        dummy_emb2 = [_make_unit_vec(1002)]
         self.student2 = CustomUser.objects.create_user(
             username='student2', role='STUDENT',
-            roll_number='ROLL02', student_class=self.class_csea, face_embedding=dummy_emb
+            roll_number='ROLL02', student_class=self.class_csea, face_embedding=dummy_emb2
         )
         self.student2.set_unusable_password()
         self.student2.save()
 
         # Student in another class (IT-3rd-Year)
+        dummy_emb_other = [_make_unit_vec(1003)]
         self.student_other = CustomUser.objects.create_user(
             username='student_other', role='STUDENT',
-            roll_number='ROLL99', student_class=self.class_it3, face_embedding=dummy_emb
+            roll_number='ROLL99', student_class=self.class_it3, face_embedding=dummy_emb_other
         )
         self.student_other.set_unusable_password()
         self.student_other.save()
@@ -157,9 +214,13 @@ class AttendanceAPITestCase(TestCase):
 
     def test_10_11_12_process_photos_multi_photo_and_session_slot(self):
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
-        photo1 = io.BytesIO(create_synthetic_face_image(1))
+        raw1 = _load_sample_photo_bytes('Ayush.jpeg')
+        raw2 = _load_sample_photo_bytes('ShinjanPaul.jpeg')
+        if not raw1 or not raw2:
+            self.skipTest('Sample student photos not present on disk')
+        photo1 = io.BytesIO(raw1)
         photo1.name = 'photo1.jpg'
-        photo2 = io.BytesIO(create_synthetic_face_image(1))
+        photo2 = io.BytesIO(raw2)
         photo2.name = 'photo2.jpg'
 
         # Missing session_slot should fail with 400
@@ -295,7 +356,7 @@ class AttendanceAPITestCase(TestCase):
         encs = generate_image_encodings(img)
         self.assertTrue(encs, 'Expected at least 1 real face encoding in Ayush.jpeg')
         ayush_vec = encs[0][1]
-        self.assertEqual(len(ayush_vec), 128)
+        self.assertEqual(len(ayush_vec), 512)
 
         # Enroll Ayush in CSE-A and also test a clone vector placed in IT-3rd-Year (different class)
         self.student1.face_embedding = [ayush_vec]
@@ -412,11 +473,13 @@ class AttendanceAPITestCase(TestCase):
         stu.refresh_from_db()
         self.assertTrue(bool(stu.profile_picture))
         self.assertIsInstance(stu.face_embedding, list)
-        self.assertGreaterEqual(len(stu.face_embedding), 2)  # raw angle + normalized centroid
+        self.assertEqual(len(stu.face_embedding), 1)
+        self.assertEqual(len(stu.face_embedding[0]), 512)
 
     def test_21_student_photo_source_camera_max3_and_upload_embeddings(self):
         from pathlib import Path
         ayush_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'Ayush.jpeg'
+        shinjan_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'ShinjanPaul.jpeg'
         if not ayush_path.exists():
             self.skipTest("Sample real face image Ayush.jpeg not found.")
         raw_bytes = ayush_path.read_bytes()
@@ -436,7 +499,7 @@ class AttendanceAPITestCase(TestCase):
         self.assertEqual(r_over.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(CustomUser.objects.filter(username='cam_over_limit').exists())
 
-        # 2. Camera snap mode with 3 real face snaps succeeds & builds 3 angles + centroid (4 vectors)
+        # 2. Camera snap mode with 3 identical snaps deduplicates to 1 diverse 512-D template
         three_snaps = [SimpleUploadedFile(f'snap_{i}.jpg', raw_bytes, content_type='image/jpeg') for i in range(3)]
         r_cam_ok = self.client.post('/api/users/admin-create-user/', {
             'role': 'STUDENT',
@@ -448,17 +511,23 @@ class AttendanceAPITestCase(TestCase):
         })
         self.assertEqual(r_cam_ok.status_code, status.HTTP_201_CREATED)
         cam_stu = CustomUser.objects.get(username='cam_3_snaps')
-        self.assertEqual(len(cam_stu.face_embedding), 4)
+        self.assertEqual(len(cam_stu.face_embedding), 1)
+        self.assertEqual(len(cam_stu.face_embedding[0]), 512)
 
-        # 3. Upload from storage mode still allows up to 5 photos via admin-update-user
-        five_uploads = [SimpleUploadedFile(f'up_{i}.jpg', raw_bytes, content_type='image/jpeg') for i in range(5)]
+        # 3. Upload from storage mode allows up to 5 photos; distinct angles are preserved
+        alt_bytes = _load_sample_photo_bytes('WhatsApp_Image_2026-09-07_at_6.23.15_PM.jpeg') or raw_bytes
+        uploads = [
+            SimpleUploadedFile('up_0.jpg', raw_bytes, content_type='image/jpeg'),
+            SimpleUploadedFile('up_1.jpg', alt_bytes, content_type='image/jpeg'),
+        ]
         r_up_ok = self.client.post(f'/api/users/{cam_stu.id}/admin-update-user/', {
             'photo_source': 'upload',
-            'photos': five_uploads,
+            'photos': uploads,
         })
         self.assertEqual(r_up_ok.status_code, status.HTTP_200_OK)
         cam_stu.refresh_from_db()
-        self.assertEqual(len(cam_stu.face_embedding), 6)  # 5 angles + 1 centroid
+        expected_len = 2 if alt_bytes != raw_bytes else 1
+        self.assertEqual(len(cam_stu.face_embedding), expected_len)
 
         # 4. Faceless blank image returns 400 cleanly instead of silently saving empty embedding
         buf = io.BytesIO()
@@ -656,29 +725,89 @@ class AttendanceAPITestCase(TestCase):
             else:
                 self.assertEqual(r_pwd.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
-    def test_25_yunet_libfacedetection_replaces_dlib_hog_with_no_fallback(self):
-        from pathlib import Path
-        from unittest.mock import patch
+    def test_25_insightface_buffalo_l_replaces_dlib_and_yunet(self):
         from core.ai_engine import (
-            YUNET_MODEL_PATH,
             decode_image_with_exif,
             detect_all_faces,
             generate_image_encodings,
+            get_engine_diagnostics,
+            verify_model_cache,
         )
 
-        self.assertTrue(Path(YUNET_MODEL_PATH).exists())
-        ayush_path = Path(__file__).resolve().parent.parent / 'media' / 'profiles' / 'Ayush.jpeg'
-        if not ayush_path.exists():
+        cache_info = verify_model_cache(allow_download=False)
+        self.assertTrue(cache_info['cached'])
+        self.assertEqual(cache_info['model_name'], 'buffalo_l')
+        diag = get_engine_diagnostics()
+        self.assertEqual(diag['engine'], 'insightface')
+        self.assertEqual(diag['embedding_dim'], 512)
+
+        raw = _load_sample_photo_bytes('Ayush.jpeg')
+        if not raw:
             self.skipTest("Sample real face image Ayush.jpeg not found.")
 
-        img = decode_image_with_exif(ayush_path.read_bytes(), max_dim=640)
-        with patch('face_recognition.face_locations', side_effect=AssertionError("dlib HOG fallback must not be called")), \
-             patch('cv2.CascadeClassifier', create=True, side_effect=AssertionError("Haar fallback must not be called")):
-            bboxes = detect_all_faces(img)
-            self.assertEqual(len(bboxes), 1)
-            encs = generate_image_encodings(img, fast_mode=True)
-            self.assertEqual(len(encs), 1)
-            self.assertEqual(len(encs[0][1]), 128)
+        img = decode_image_with_exif(raw, max_dim=800)
+        bboxes = detect_all_faces(img)
+        self.assertEqual(len(bboxes), 1)
+        encs = generate_image_encodings(img, fast_mode=True)
+        self.assertEqual(len(encs), 1)
+        self.assertEqual(len(encs[0][1]), 512)
+
+    def test_26_local_face_registry_persistence_and_supabase_enrollment(self):
+        import tempfile
+        from unittest.mock import MagicMock
+        from core.face_registry import LocalFaceRegistry
+        from core.supabase_enrollment import sync_enrollments_from_supabase
+
+        raw_ayush = _load_sample_photo_bytes('Ayush.jpeg')
+        raw_shinjan = _load_sample_photo_bytes('ShinjanPaul.jpeg')
+        if not raw_ayush or not raw_shinjan:
+            self.skipTest("Sample student images not found on disk.")
+
+        # Set profile_picture paths on test DB students
+        self.student1.profile_picture = 'profiles/Ayush.jpeg'
+        self.student1.face_embedding = None
+        self.student1.save()
+        self.student2.profile_picture = 'profiles/ShinjanPaul.jpeg'
+        self.student2.face_embedding = None
+        self.student2.save()
+
+        mock_client = MagicMock()
+        mock_client.is_configured = True
+        mock_client.bucket = 'student-profiles'
+        mock_client.list_bucket_objects.return_value = ['profiles/Ayush.jpeg', 'profiles/ShinjanPaul.jpeg']
+        mock_client.download_storage_object.side_effect = lambda p: raw_ayush if 'Ayush' in p else raw_shinjan
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / 'test_registry.sqlite3'
+            reg = LocalFaceRegistry(db_path=db_path)
+            report = sync_enrollments_from_supabase(
+                class_id=self.class_csea.id,
+                force=True,
+                sync_to_django_db=True,
+                registry=reg,
+                client=mock_client,
+            )
+            self.assertEqual(report['students_enrolled'], 2)
+            self.assertEqual(report['embeddings_stored'], 2)
+
+            # Re-open from disk to verify persistence & offline matching without DB
+            reg_reloaded = LocalFaceRegistry(db_path=db_path)
+            students_list, mat, sids = reg_reloaded.get_students_for_matching(class_id=self.class_csea.id)
+            self.assertEqual(len(students_list), 2)
+            self.assertEqual(mat.shape, (2, 512))
+            self.assertIn(self.student1.id, sids)
+            self.assertIn(self.student2.id, sids)
+
+            # Incremental sync skips unchanged SHA-256 images
+            report2 = sync_enrollments_from_supabase(
+                class_id=self.class_csea.id,
+                force=False,
+                sync_to_django_db=False,
+                registry=reg_reloaded,
+                client=mock_client,
+            )
+            self.assertEqual(report2['images_skipped_cached'], 2)
+            self.assertEqual(report2['faces_accepted'], 0)
 
 
 from channels.testing import WebsocketCommunicator

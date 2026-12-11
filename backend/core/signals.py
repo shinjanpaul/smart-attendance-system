@@ -30,6 +30,19 @@ def on_user_saved(sender, instance, **kwargs):
 
 @receiver(post_delete, sender=CustomUser)
 def on_user_deleted(sender, instance, **kwargs):
+    try:
+        from .face_registry import get_local_registry
+        reg = get_local_registry()
+        reg.upsert_student(
+            student_id=instance.id,
+            username=instance.username,
+            full_name=f"{instance.first_name} {instance.last_name}".strip() or instance.username,
+            roll_number=instance.roll_number,
+            class_id=instance.student_class_id,
+            is_active=False,
+        )
+    except Exception:
+        pass
     if not _legacy_sync_enabled():
         return
     try:
