@@ -530,7 +530,7 @@ class UserViewSet(viewsets.ModelViewSet):
         if not is_teacher_or_admin(user):
             students = CustomUser.objects.filter(id=user.id, role='STUDENT')
         else:
-            students = CustomUser.objects.filter(role='STUDENT')
+            students = CustomUser.objects.filter(role='STUDENT', is_active=True).order_by('first_name', 'last_name', 'id')
             if class_id:
                 try:
                     students = students.filter(student_class_id=int(class_id))

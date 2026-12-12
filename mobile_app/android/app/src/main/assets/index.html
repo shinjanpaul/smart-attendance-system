@@ -4331,11 +4331,19 @@
           return 'auth_error';
         }
         if (studentsRes.ok) {
-          state.students = await studentsRes.json();
-          renderStudentsList();
-          renderFaceRegistry();
-          await OfflineDB.setRoster('students', state.students);
-          try { localStorage.setItem('veriface_students', JSON.stringify(state.students)); } catch(e) {}
+          const fetchedStudents = await studentsRes.json();
+          if (Array.isArray(fetchedStudents) && fetchedStudents.length > 0) {
+            // Do not let a single-student Student-role login overwrite the full Teacher/Admin roster cache
+            if (state.currentUserRole !== 'student' || !state.students || state.students.length <= 1) {
+              state.students = fetchedStudents;
+            }
+            renderStudentsList();
+            renderFaceRegistry();
+            if (state.currentUserRole !== 'student') {
+              await OfflineDB.setRoster('students', state.students);
+              try { localStorage.setItem('veriface_students', JSON.stringify(state.students)); } catch(e) {}
+            }
+          }
         }
 
         // 4. Fetch Attendance Logs (for dynamic sessions & classes conducted)
@@ -7832,7 +7840,7 @@
     }
 
     async function initApp() {
-      const APP_BUILD_TAG = '1.3.7+19';
+      const APP_BUILD_TAG = '1.3.8+20';
       try {
         if (localStorage.getItem('veriface_client_build') !== APP_BUILD_TAG) {
           localStorage.removeItem('veriface_students');
@@ -8170,6 +8178,40 @@
       }).join('');
     }
 
+    function _populateTaskAssignStudentsDropdown() {
+      const stuSel = document.getElementById('task-assign-student');
+      if (!stuSel) return;
+      const prevVal = stuSel.value;
+      const students = [...(state.students || [])].sort((a, b) => {
+        const na = `${a.first_name || ''} ${a.last_name || ''} ${a.roll_number || a.username || ''}`.trim().toLowerCase();
+        const nb = `${b.first_name || ''} ${b.last_name || ''} ${b.roll_number || b.username || ''}`.trim().toLowerCase();
+        return na.localeCompare(nb);
+      });
+      if (!students.length) {
+        stuSel.innerHTML = '<option value="">Loading students...</option>';
+        return;
+      }
+      stuSel.innerHTML = students.map(s => `<option value="${s.id}">${_esc(s.first_name)} ${_esc(s.last_name)} (${_esc(s.roll_number || s.username)})</option>`).join('');
+      if (prevVal && students.some(s => String(s.id) === String(prevVal))) {
+        stuSel.value = prevVal;
+      }
+    }
+
+    async function _refreshStudentsForTaskDropdown() {
+      if (!getAuthToken() || state.currentUserRole === 'student') return;
+      try {
+        const res = await authFetch(`${API_BASE}/users/students/`);
+        if (res.ok) {
+          const list = await res.json();
+          if (Array.isArray(list) && list.length > 0) {
+            state.students = list;
+            _populateTaskAssignStudentsDropdown();
+            try { localStorage.setItem('veriface_students', JSON.stringify(list)); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+
     // --- SCREEN 2: CREATE ASSIGNMENT ---
     function openCreateTaskScreen() {
       createTaskPriority = 'MEDIUM';
@@ -8194,11 +8236,8 @@
         const classes = state.classes || [];
         clsSel.innerHTML = classes.map(c => `<option value="${c.id}">${_esc(c.name)}</option>`).join('');
       }
-      const stuSel = document.getElementById('task-assign-student');
-      if (stuSel) {
-        const students = state.students || [];
-        stuSel.innerHTML = students.map(s => `<option value="${s.id}">${_esc(s.first_name)} ${_esc(s.last_name)} (${_esc(s.roll_number || s.username)})</option>`).join('');
-      }
+      _populateTaskAssignStudentsDropdown();
+      _refreshStudentsForTaskDropdown();
 
       selectTaskPriority('MEDIUM');
       selectTaskAssignMode('cohort');
@@ -8231,6 +8270,10 @@
       });
       document.getElementById('task-assign-class-wrap')?.classList.toggle('hidden', mode !== 'cohort');
       document.getElementById('task-assign-student-wrap')?.classList.toggle('hidden', mode !== 'individual');
+      if (mode === 'individual') {
+        _populateTaskAssignStudentsDropdown();
+        _refreshStudentsForTaskDropdown();
+      }
     }
 
     function handleTaskPaperSelected(files) {
