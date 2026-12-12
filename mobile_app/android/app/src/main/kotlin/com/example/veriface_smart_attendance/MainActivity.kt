@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -308,6 +309,19 @@ class MainActivity : Activity() {
             }
         }
 
+        // Bridge JS document/PDF opener & download listener to Android external viewer/browser
+        wv.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun openExternalUrl(rawUrl: String?) {
+                runOnUiThread {
+                    openInExternalViewer(rawUrl)
+                }
+            }
+        }, "VeriFaceAndroid")
+        wv.setDownloadListener { url, _, _, _, _ ->
+            openInExternalViewer(url)
+        }
+
         // Render the full native WebView directly to screen
         setContentView(wv)
 
@@ -323,6 +337,25 @@ class MainActivity : Activity() {
 
         // Load the complete, verified VeriFace AI web portal bundled directly in assets with version cache-buster
         wv.loadUrl("file:///android_asset/index.html?v=$versionCode")
+    }
+
+    private fun openInExternalViewer(rawUrl: String?) {
+        val clean = rawUrl?.trim() ?: return
+        if (!(clean.startsWith("https://", ignoreCase = true) || clean.startsWith("http://", ignoreCase = true))) {
+            return
+        }
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(viewIntent)
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(
+                this,
+                "No browser or PDF viewer found to open this file.",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun requestRequiredPermissions() {

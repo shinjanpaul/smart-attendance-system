@@ -7840,7 +7840,7 @@
     }
 
     async function initApp() {
-      const APP_BUILD_TAG = '1.3.8+20';
+      const APP_BUILD_TAG = '1.3.9+21';
       try {
         if (localStorage.getItem('veriface_client_build') !== APP_BUILD_TAG) {
           localStorage.removeItem('veriface_students');
@@ -8392,12 +8392,34 @@
       navigateTo('task-detail-teacher');
     }
 
+    function openExternalDocument(rawUrl) {
+      if (!rawUrl) return;
+      let absUrl = rawUrl;
+      try {
+        absUrl = new URL(rawUrl, BACKEND_BASE).href;
+      } catch (_) {}
+      if (window.VeriFaceAndroid && typeof window.VeriFaceAndroid.openExternalUrl === 'function') {
+        window.VeriFaceAndroid.openExternalUrl(absUrl);
+      } else {
+        const w = window.open(absUrl, '_blank', 'noopener');
+        if (!w) {
+          const a = document.createElement('a');
+          a.href = absUrl;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+      }
+    }
+
     function openCurrentTaskPaper() {
       if (!activeTaskObj || !activeTaskObj.question_paper_url) {
         alert('No question paper file was attached to this assignment.');
         return;
       }
-      window.open(activeTaskObj.question_paper_url, '_blank', 'noopener');
+      openExternalDocument(activeTaskObj.question_paper_url);
     }
 
     async function toggleTeacherTaskStatus() {
@@ -8567,7 +8589,7 @@
         alert('No answer file attached.');
         return;
       }
-      window.open(activeSubmissionObj.submission_file_url, '_blank', 'noopener');
+      openExternalDocument(activeSubmissionObj.submission_file_url);
     }
 
     function updateEvalScoreBadge() {
@@ -8890,7 +8912,7 @@
         alert('No answer file URL available yet.');
         return;
       }
-      window.open(url, '_blank', 'noopener');
+      openExternalDocument(url);
     }
 
     // --- SCREEN 10: STUDENT RESULTS & FEEDBACK ---
