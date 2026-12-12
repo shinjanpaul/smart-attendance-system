@@ -4305,7 +4305,7 @@
         const teachersRes = await authFetch(`${API_BASE}/users/teachers/`);
         if (teachersRes.status === 401) {
           clearAuthSession();
-          return false;
+          return 'auth_error';
         }
         if (teachersRes.ok) {
           state.teachers = await teachersRes.json();
@@ -4328,7 +4328,7 @@
         const studentsRes = await authFetch(`${API_BASE}/users/students/`);
         if (studentsRes.status === 401) {
           clearAuthSession();
-          return false;
+          return 'auth_error';
         }
         if (studentsRes.ok) {
           state.students = await studentsRes.json();
@@ -4757,10 +4757,24 @@
           if (submitTextElem) submitTextElem.textContent = 'Verifying Uploaded Photo...';
           try {
             const snapFile = await preprocessImageFile(studentSelfieFile);
-            const formData = new FormData();
-            formData.append('roll_number', rollNum);
-            formData.append('photo', snapFile);
-            const res = await fetch(`${API_BASE}/users/student-biometric-login/`, { method: 'POST', body: formData });
+            const faces = await VeriFaceInsightFace.analyzeSource(snapFile, { fastMode: true, strictQuality: false });
+            if (!faces || !faces.length) {
+              if (errBox && errText) {
+                errText.textContent = 'No clear face detected in the selected photo. Please capture a clearer selfie.';
+                errBox.classList.remove('hidden');
+              }
+              return;
+            }
+            const primaryFace = faces.reduce((best, f) =>
+              (f.face_width * f.face_height > best.face_width * best.face_height ? f : best), faces[0]);
+            const res = await fetch(`${API_BASE}/users/student-biometric-login/`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                roll_number: rollNum,
+                embedding: primaryFace.embedding,
+              }),
+            });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || !data.token || !data.user) {
               if (errBox && errText) {
@@ -5267,6 +5281,7 @@
       const rollInput = document.getElementById('student-login-roll');
       if (rollInput) rollInput.value = '';
       state.currentUser = null;
+      state.selectedStudent = null;
       state.currentUserRole = 'teacher';
 
       document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
@@ -7795,7 +7810,7 @@
     }
 
     async function initApp() {
-      const APP_BUILD_TAG = '1.2.6+11';
+      const APP_BUILD_TAG = '1.3.6+18';
       try {
         if (localStorage.getItem('veriface_client_build') !== APP_BUILD_TAG) {
           localStorage.removeItem('veriface_students');
@@ -7924,7 +7939,7 @@
           state.currentUser = JSON.parse(savedUserRaw);
           state.currentUserRole = savedRole;
           const loaded = await loadBackendData();
-          if (loaded === false) {
+          if (loaded === 'auth_error') {
             performLogout();
           } else {
             if (savedRole === 'admin') {
