@@ -18,6 +18,8 @@
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
+  <!-- ONNX Runtime Web for In-Browser InsightFace (buffalo_l) -->
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
   <script>
     tailwind.config = {
       darkMode: "class",
@@ -66,6 +68,41 @@
   </style>
 </head>
 <body class="bg-surface text-on-surface antialiased flex flex-col min-h-screen">
+
+  <!-- Mandatory Pre-Load InsightFace (buffalo_l) Browser Model Gate -->
+  <div id="model-preload-overlay" class="fixed inset-0 z-[9999] bg-surface/95 backdrop-blur-xl flex items-center justify-center p-5">
+    <div class="w-full max-w-md bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-outline-variant/40 flex flex-col items-center text-center space-y-4">
+      <div class="w-16 h-16 rounded-2xl bg-primary-fixed flex items-center justify-center text-primary shadow-inner">
+        <span class="material-symbols-outlined text-[36px] animate-pulse">neurology</span>
+      </div>
+      <div>
+        <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold uppercase tracking-wider mb-1.5">
+          <span>Client-Side InsightFace • buffalo_l</span>
+        </div>
+        <h2 class="font-bold text-lg text-on-surface">Preparing Local Face AI Model</h2>
+        <p class="text-xs text-secondary mt-1" id="preload-status-text">Checking browser cache...</p>
+      </div>
+      <div class="w-full bg-surface-container-low rounded-2xl p-4 border border-outline-variant/25 space-y-2.5">
+        <div class="flex justify-between items-center text-xs">
+          <span class="font-semibold text-on-surface" id="preload-step-label">Initializing</span>
+          <span class="font-mono font-bold text-primary" id="preload-pct">0%</span>
+        </div>
+        <div class="w-full bg-surface-container-highest rounded-full h-3 overflow-hidden shadow-inner">
+          <div id="preload-bar" class="bg-gradient-to-r from-indigo-500 via-primary to-purple-600 h-full rounded-full transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <div class="flex justify-between text-[11px] text-secondary">
+          <span id="preload-bytes">0 / 182.4 MB</span>
+          <span>Cached once in IndexedDB</span>
+        </div>
+      </div>
+      <p class="text-[11px] text-on-surface-variant leading-relaxed">
+        The <code class="font-mono text-primary">buffalo_l</code> model runs 100% inside your browser so zero model RAM or image compute hits the server.
+      </p>
+      <button id="preload-retry-btn" onclick="retryBrowserModelPreload()" class="hidden w-full py-2.5 rounded-xl bg-primary text-white text-xs font-bold shadow-md hover:bg-primary-container active:scale-95 transition-all">
+        Retry Model Download
+      </button>
+    </div>
+  </div>
 
   <!-- Fixed Top Header -->
   <header class="fixed top-0 w-full z-50 pt-safe bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)]">
@@ -140,7 +177,7 @@
           <span>WebSocket Real-Time Stream</span>
         </div>
         <h3 id="modal-scan-title" class="font-bold text-lg text-on-surface">AI Biometrics in Progress...</h3>
-        <p id="modal-scan-subtitle" class="text-xs text-secondary mt-0.5">dlib 128-D vector matching across angles</p>
+        <p id="modal-scan-subtitle" class="text-xs text-secondary mt-0.5">InsightFace buffalo_l 512-D vector matching (In-Browser)</p>
       </div>
 
       <!-- Live Fractional Progress & Percentage Box -->
@@ -166,7 +203,7 @@
       </div>
 
       <!-- Subtext -->
-      <p class="text-[10px] text-secondary leading-tight">Analyzing 128-D facial landmarks with dlib ResNet. Your roster will display automatically once complete.</p>
+      <p class="text-[10px] text-secondary leading-tight">Extracting 512-D facial embeddings locally in your browser with InsightFace buffalo_l. Your roster will display automatically once complete.</p>
     </div>
   </div>
 
@@ -178,7 +215,7 @@
           <span class="material-symbols-outlined text-[36px]">face</span>
         </div>
         <h1 class="font-bold text-2xl text-on-surface">VeriFace</h1>
-        <p class="text-xs text-secondary mt-1">Smart Attendance with dlib 128-D ResNet</p>
+        <p class="text-xs text-secondary mt-1">Smart Attendance with InsightFace buffalo_l (512-D)</p>
       </div>
 
       <div class="grid grid-cols-3 p-1 bg-surface-container rounded-xl text-xs font-semibold">
@@ -313,7 +350,7 @@
           <span class="material-symbols-outlined text-primary text-[20px] shrink-0 mt-0.5">security</span>
           <div>
             <div class="font-bold text-primary">System Administrator Console</div>
-            <p class="text-[11px] text-secondary mt-0.5">Full root control: Manage faculty accounts, add/delete students with 128-D face biometrics, and monitor the unified database.</p>
+            <p class="text-[11px] text-secondary mt-0.5">Full root control: Manage faculty accounts, add/delete students with 512-D InsightFace biometrics, and monitor the unified database.</p>
           </div>
         </div>
 
@@ -443,7 +480,7 @@
       </div>
       <div>
         <h3 class="font-bold text-base">Live Classroom Attendance</h3>
-        <p class="text-xs text-white/80 mt-1" id="faculty-hero-desc">Multi-face capture using dlib 128-D embedding matrix.</p>
+        <p class="text-xs text-white/80 mt-1" id="faculty-hero-desc">Multi-face capture using in-browser InsightFace 512-D embedding matrix.</p>
       </div>
       <button onclick="navigateTo('take-attendance')" class="w-full py-3 rounded-xl bg-white text-primary font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all">
         <span class="material-symbols-outlined text-[18px]">center_focus_strong</span>
@@ -652,7 +689,7 @@
         <div class="my-1">
           <span id="admin-stat-biometrics" class="font-extrabold text-2xl text-emerald-600">100%</span>
         </div>
-        <div class="text-[10px] text-emerald-600 font-semibold">• 128-D Enrolled</div>
+        <div class="text-[10px] text-emerald-600 font-semibold">• 512-D Enrolled</div>
       </div>
     </div>
 
@@ -967,7 +1004,7 @@
         <div id="scan-progress-bar" class="bg-gradient-to-r from-indigo-500 via-primary to-purple-600 h-2.5 rounded-full transition-all duration-300 ease-out" style="width: 0%"></div>
       </div>
       <div class="flex justify-between items-center text-[11px] text-indigo-600 dark:text-indigo-400 mt-2 font-medium">
-        <span id="scan-progress-detail">Extracting 128-D facial landmarks...</span>
+        <span id="scan-progress-detail">Extracting 512-D InsightFace embeddings in browser...</span>
         <span id="scan-progress-fraction" class="font-mono font-semibold">0 / 0 scanned</span>
       </div>
     </div>
@@ -1141,7 +1178,7 @@
   <section id="screen-face-id" class="screen hidden flex-col w-full max-w-lg mx-auto p-4 pt-20 pb-24 space-y-3">
     <div class="text-xs">
       <h1 class="font-bold text-lg text-on-surface">Face ID Registry</h1>
-      <div class="text-[11px] text-secondary">Biometric ResNet 128-D Enrolment</div>
+      <div class="text-[11px] text-secondary">Biometric InsightFace 512-D Enrolment</div>
     </div>
 
     <div class="space-y-2 text-xs">
@@ -1885,7 +1922,7 @@
           </div>
           <div>
             <h3 id="modal-student-title" class="font-bold text-base text-on-surface">Add New Student</h3>
-            <p class="text-[11px] text-secondary">With Real-Time 128-D Biometric Extraction</p>
+            <p class="text-[11px] text-secondary">With In-Browser 512-D InsightFace Extraction</p>
           </div>
         </div>
         <button onclick="closeStudentModal()" class="w-8 h-8 rounded-full bg-surface-container hover:bg-surface-container-high flex items-center justify-center text-secondary">
@@ -1942,7 +1979,7 @@
           <div class="flex items-center justify-between">
             <span class="font-bold text-on-surface flex items-center gap-1.5">
               <span class="material-symbols-outlined text-primary text-[18px]">face</span>
-              <span>128-D Biometric Face Capture</span>
+              <span>512-D InsightFace Capture</span>
             </span>
             <span id="student-form-photos-count" class="text-[10px] text-primary font-bold">0 photo(s) staged</span>
           </div>
@@ -1962,7 +1999,7 @@
           <!-- Option 1: Upload Existing Photos from Phone/Device Storage -->
           <div id="student-upload-panel" class="space-y-2">
             <p class="text-[10px] text-secondary leading-snug">
-              Select 1 to 5 clear face photos saved on your phone/device. VeriFace AI extracts 128-D landmarks and builds the centroid embedding.
+              Select 1 to 5 clear face photos saved on your phone/device. Your browser runs InsightFace buffalo_l locally to extract 512-D embeddings.
             </p>
             <input type="file" id="student-form-file-input" multiple accept="image/*" class="hidden" onchange="handleStudentFormPhotos(this.files)" />
             <button type="button" onclick="document.getElementById('student-form-file-input').click()" class="w-full py-2.5 px-3 rounded-xl bg-surface-container-lowest hover:bg-surface-container border border-primary/40 text-primary font-bold flex items-center justify-center gap-1.5 transition-all">
@@ -2115,6 +2152,663 @@
       BACKEND_BASE = window.location.origin;
     }
     const API_BASE = `${BACKEND_BASE}/api`;
+
+    // =========================================================================
+    // In-Browser InsightFace (buffalo_l) Engine via ONNX Runtime Web
+    // Zero server model RAM: downloads & caches det_10g + w600k_r50 in IndexedDB
+    // =========================================================================
+    const VeriFaceInsightFace = (() => {
+      const MODEL_BASE_URL = 'https://ymcakklhzkuylowlhzms.supabase.co/storage/v1/object/public/insightface-models/';
+      const MANIFEST_URL = `${MODEL_BASE_URL}buffalo_l/manifest.json`;
+      const ORT_WASM_PATHS = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+      const IDB_NAME = 'veriface_insightface_cache_v1';
+      const IDB_STORE = 'models';
+      const IDB_KEY = 'buffalo_l_v1';
+
+      const DET_THRESH = 0.50;
+      const MIN_FACE_SIZE = 40;
+      const MIN_BLUR_VAR = 25.0;
+      const MIN_LUM = 18.0;
+      const MAX_LUM = 245.0;
+      const ARCFACE_DST = [
+        [38.2946, 51.6963],
+        [73.5318, 51.5014],
+        [56.0252, 71.7366],
+        [41.5493, 92.3655],
+        [70.7299, 92.2041],
+      ];
+
+      let detSession = null;
+      let recSession = null;
+      let initPromise = null;
+      let isReady = false;
+
+      function _updatePreloadUI(step, statusText, loadedBytes, totalBytes) {
+        const sEl = document.getElementById('preload-status-text');
+        const stepEl = document.getElementById('preload-step-label');
+        const pctEl = document.getElementById('preload-pct');
+        const barEl = document.getElementById('preload-bar');
+        const bytesEl = document.getElementById('preload-bytes');
+        if (sEl && statusText) sEl.textContent = statusText;
+        if (stepEl && step) stepEl.textContent = step;
+        if (totalBytes > 0) {
+          const pct = Math.min(100, Math.round((loadedBytes / totalBytes) * 100));
+          if (pctEl) pctEl.textContent = `${pct}%`;
+          if (barEl) barEl.style.width = `${pct}%`;
+          if (bytesEl) {
+            const mbL = (loadedBytes / (1024 * 1024)).toFixed(1);
+            const mbT = (totalBytes / (1024 * 1024)).toFixed(1);
+            bytesEl.textContent = `${mbL} / ${mbT} MB`;
+          }
+        }
+      }
+
+      function _openModelDB() {
+        return new Promise((resolve, reject) => {
+          if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+          const req = indexedDB.open(IDB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(IDB_STORE)) {
+              db.createObjectStore(IDB_STORE);
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+        });
+      }
+
+      async function _getCachedModels() {
+        try {
+          const db = await _openModelDB();
+          return await new Promise((resolve) => {
+            const tx = db.transaction(IDB_STORE, 'readonly');
+            const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => resolve(null);
+          });
+        } catch (e) {
+          return null;
+        }
+      }
+
+      async function _saveCachedModels(record) {
+        try {
+          const db = await _openModelDB();
+          await new Promise((resolve) => {
+            const tx = db.transaction(IDB_STORE, 'readwrite');
+            tx.objectStore(IDB_STORE).put(record, IDB_KEY);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          });
+        } catch (e) {
+          console.warn('Model cache save skipped:', e);
+        }
+      }
+
+      async function _sha256Hex(uint8Arr) {
+        if (!window.crypto || !window.crypto.subtle) return null;
+        const hashBuf = await window.crypto.subtle.digest('SHA-256', uint8Arr);
+        return Array.from(new Uint8Array(hashBuf))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      }
+
+      async function _fetchWithProgress(url, onChunkBytes) {
+        const res = await fetch(url, { mode: 'cors', cache: 'force-cache' });
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        if (!res.body || !res.body.getReader) {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          onChunkBytes(buf.length);
+          return buf;
+        }
+        const reader = res.body.getReader();
+        const chunks = [];
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.length;
+          onChunkBytes(value.length);
+        }
+        const merged = new Uint8Array(received);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.length;
+        }
+        return merged;
+      }
+
+      async function _downloadModels() {
+        _updatePreloadUI('Fetching Manifest', 'Connecting to model CDN...', 0, 191307687);
+        const manRes = await fetch(MANIFEST_URL, { mode: 'cors', cache: 'no-cache' });
+        if (!manRes.ok) throw new Error(`Manifest fetch failed: HTTP ${manRes.status}`);
+        const manifest = await manRes.json();
+
+        const detMeta = manifest.det_10g;
+        const recMeta = manifest.w600k_r50;
+        const totalBytes = (detMeta.size || 0) + (recMeta.size || 0);
+        let downloadedBytes = 0;
+
+        const addProgress = (delta, label) => {
+          downloadedBytes += delta;
+          _updatePreloadUI(label, 'Downloading InsightFace buffalo_l once for offline browser cache...', downloadedBytes, totalBytes);
+        };
+
+        // 1. Download det_10g.onnx (16.9 MB)
+        const detBytes = await _fetchWithProgress(
+          `${MODEL_BASE_URL}${detMeta.path}`,
+          (n) => addProgress(n, 'Downloading Detector (det_10g.onnx)')
+        );
+        const detHash = await _sha256Hex(detBytes);
+        if (detHash && detMeta.sha256 && detHash !== detMeta.sha256) {
+          throw new Error('det_10g.onnx SHA-256 verification failed');
+        }
+
+        // 2. Download w600k_r50.onnx parts concurrently (3 parallel streams)
+        const parts = recMeta.parts || [];
+        const downloadedParts = new Array(parts.length);
+        let nextIdx = 0;
+        const worker = async () => {
+          while (nextIdx < parts.length) {
+            const idx = nextIdx++;
+            const p = parts[idx];
+            const buf = await _fetchWithProgress(
+              `${MODEL_BASE_URL}${p.path}`,
+              (n) => addProgress(n, `Downloading Recognizer (w600k_r50 ${idx + 1}/${parts.length})`)
+            );
+            const pHash = await _sha256Hex(buf);
+            if (pHash && p.sha256 && pHash !== p.sha256) {
+              throw new Error(`Chunk ${p.path} SHA-256 mismatch`);
+            }
+            downloadedParts[idx] = buf;
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+
+        const recBytes = new Uint8Array(recMeta.size);
+        let offset = 0;
+        for (const pBuf of downloadedParts) {
+          recBytes.set(pBuf, offset);
+          offset += pBuf.length;
+        }
+        const recHash = await _sha256Hex(recBytes);
+        if (recHash && recMeta.sha256 && recHash !== recMeta.sha256) {
+          throw new Error('w600k_r50.onnx reassembly SHA-256 mismatch');
+        }
+
+        const record = {
+          det_10g: detBytes.buffer,
+          w600k_r50: recBytes.buffer,
+          det_sha256: detMeta.sha256,
+          w_sha256: recMeta.sha256,
+          cachedAt: Date.now(),
+        };
+        _updatePreloadUI('Caching Locally', 'Saving buffalo_l weights to browser IndexedDB...', totalBytes, totalBytes);
+        await _saveCachedModels(record);
+        return record;
+      }
+
+      async function _initInternal() {
+        if (typeof window.ort === 'undefined') {
+          throw new Error('ONNX Runtime Web script failed to load.');
+        }
+        const retryBtn = document.getElementById('preload-retry-btn');
+        if (retryBtn) retryBtn.classList.add('hidden');
+
+        ort.env.wasm.wasmPaths = ORT_WASM_PATHS;
+        ort.env.wasm.simd = true;
+        ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+
+        _updatePreloadUI('Checking Cache', 'Looking for cached buffalo_l model in IndexedDB...', 0, 191307687);
+        let cached = await _getCachedModels();
+        if (!cached || !cached.det_10g || !cached.w600k_r50) {
+          cached = await _downloadModels();
+        } else {
+          const total = (cached.det_10g.byteLength || 0) + (cached.w600k_r50.byteLength || 0);
+          _updatePreloadUI('Loaded from Cache', 'Found cached buffalo_l model in browser storage!', total, total);
+        }
+
+        _updatePreloadUI('Compiling Sessions', 'Initializing SCRFD detector & ArcFace ResNet-50 in browser...', 1, 1);
+        const sessOpts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
+        detSession = await ort.InferenceSession.create(new Uint8Array(cached.det_10g), sessOpts);
+        recSession = await ort.InferenceSession.create(new Uint8Array(cached.w600k_r50), sessOpts);
+        isReady = true;
+        _updatePreloadUI('Ready', 'InsightFace buffalo_l ready in browser!', 1, 1);
+      }
+
+      async function ensureReady() {
+        if (isReady && detSession && recSession) return true;
+        if (!initPromise) {
+          initPromise = _initInternal().catch((err) => {
+            initPromise = null;
+            isReady = false;
+            const sEl = document.getElementById('preload-status-text');
+            if (sEl) sEl.textContent = `Model load failed: ${err.message || err}`;
+            const retryBtn = document.getElementById('preload-retry-btn');
+            if (retryBtn) retryBtn.classList.remove('hidden');
+            throw err;
+          });
+        }
+        await initPromise;
+        return true;
+      }
+
+      async function _sourceToCanvas(source, maxDim = 1280) {
+        if (source instanceof HTMLCanvasElement) {
+          if (Math.max(source.width, source.height) <= maxDim) return source;
+          const scale = maxDim / Math.max(source.width, source.height);
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(source.width * scale));
+          c.height = Math.max(1, Math.round(source.height * scale));
+          c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+          return c;
+        }
+        if (source instanceof HTMLVideoElement) {
+          let w = source.videoWidth;
+          let h = source.videoHeight;
+          if (!w || !h) return null;
+          if (Math.max(w, h) > maxDim) {
+            const scale = maxDim / Math.max(w, h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          c.getContext('2d').drawImage(source, 0, 0, w, h);
+          return c;
+        }
+        if (typeof createImageBitmap === 'function') {
+          try {
+            const bmp = await createImageBitmap(source, { imageOrientation: 'from-image' });
+            let w = bmp.width;
+            let h = bmp.height;
+            if (Math.max(w, h) > maxDim) {
+              const scale = maxDim / Math.max(w, h);
+              w = Math.max(1, Math.round(w * scale));
+              h = Math.max(1, Math.round(h * scale));
+            }
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+            if (typeof bmp.close === 'function') bmp.close();
+            return c;
+          } catch (e) {}
+        }
+        return await new Promise((resolve) => {
+          const url = URL.createObjectURL(source);
+          const img = new Image();
+          img.onload = () => {
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (Math.max(w, h) > maxDim) {
+              const scale = maxDim / Math.max(w, h);
+              w = Math.max(1, Math.round(w * scale));
+              h = Math.max(1, Math.round(h * scale));
+            }
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            c.getContext('2d').drawImage(img, 0, 0, w, h);
+            URL.revokeObjectURL(url);
+            resolve(c);
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            resolve(null);
+          };
+          img.src = url;
+        });
+      }
+
+      function _rotateCanvas(srcCanvas, deg) {
+        const c = document.createElement('canvas');
+        const ctx = c.getContext('2d');
+        if (deg === 90 || deg === 270) {
+          c.width = srcCanvas.height;
+          c.height = srcCanvas.width;
+        } else {
+          c.width = srcCanvas.width;
+          c.height = srcCanvas.height;
+        }
+        ctx.translate(c.width / 2, c.height / 2);
+        ctx.rotate((deg * Math.PI) / 180);
+        ctx.drawImage(srcCanvas, -srcCanvas.width / 2, -srcCanvas.height / 2);
+        return c;
+      }
+
+      function _nms(dets, iouThresh = 0.4) {
+        const order = dets.map((_, i) => i).sort((a, b) => dets[b].score - dets[a].score);
+        const keep = [];
+        const suppressed = new Uint8Array(dets.length);
+        for (let i = 0; i < order.length; i++) {
+          const idx = order[i];
+          if (suppressed[idx]) continue;
+          keep.push(dets[idx]);
+          const a = dets[idx].bbox;
+          const areaA = Math.max(0, a[2] - a[0] + 1) * Math.max(0, a[3] - a[1] + 1);
+          for (let j = i + 1; j < order.length; j++) {
+            const idx2 = order[j];
+            if (suppressed[idx2]) continue;
+            const b = dets[idx2].bbox;
+            const xx1 = Math.max(a[0], b[0]);
+            const yy1 = Math.max(a[1], b[1]);
+            const xx2 = Math.min(a[2], b[2]);
+            const yy2 = Math.min(a[3], b[3]);
+            const inter = Math.max(0, xx2 - xx1 + 1) * Math.max(0, yy2 - yy1 + 1);
+            const areaB = Math.max(0, b[2] - b[0] + 1) * Math.max(0, b[3] - b[1] + 1);
+            if (inter / (areaA + areaB - inter) > iouThresh) suppressed[idx2] = 1;
+          }
+        }
+        return keep;
+      }
+
+      async function _detectSCRFD(canvas, detThresh = DET_THRESH) {
+        const target = 640;
+        const imRatio = canvas.height / canvas.width;
+        let newW, newH;
+        if (imRatio > 1.0) {
+          newH = target;
+          newW = Math.floor(newH / imRatio);
+        } else {
+          newW = target;
+          newH = Math.floor(newW * imRatio);
+        }
+        const detScale = newH / canvas.height;
+
+        const detCanvas = document.createElement('canvas');
+        detCanvas.width = target;
+        detCanvas.height = target;
+        const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
+        detCtx.fillStyle = '#000000';
+        detCtx.fillRect(0, 0, target, target);
+        detCtx.drawImage(canvas, 0, 0, newW, newH);
+        const rgba = detCtx.getImageData(0, 0, target, target).data;
+
+        const blob = new Float32Array(3 * target * target);
+        const plane = target * target;
+        for (let i = 0; i < plane; i++) {
+          const p = i * 4;
+          blob[i] = (rgba[p] - 127.5) / 128.0;
+          blob[plane + i] = (rgba[p + 1] - 127.5) / 128.0;
+          blob[2 * plane + i] = (rgba[p + 2] - 127.5) / 128.0;
+        }
+
+        const tensor = new ort.Tensor('float32', blob, [1, 3, target, target]);
+        const results = await detSession.run({ [detSession.inputNames[0]]: tensor });
+        const outNames = detSession.outputNames;
+        const strides = [8, 16, 32];
+        const fmc = 3;
+        const numAnchors = 2;
+        const dets = [];
+
+        for (let sIdx = 0; sIdx < fmc; sIdx++) {
+          const stride = strides[sIdx];
+          const scores = results[outNames[sIdx]].data;
+          const bboxPreds = results[outNames[sIdx + fmc]].data;
+          const kpsPreds = results[outNames[sIdx + fmc * 2]].data;
+          const gridW = Math.floor(target / stride);
+          for (let i = 0; i < scores.length; i++) {
+            const score = scores[i];
+            if (score < detThresh) continue;
+            const cellIdx = Math.floor(i / numAnchors);
+            const gy = Math.floor(cellIdx / gridW);
+            const gx = cellIdx % gridW;
+            const cx = gx * stride;
+            const cy = gy * stride;
+            const bOff = i * 4;
+            const kOff = i * 10;
+            const kps = [];
+            for (let k = 0; k < 5; k++) {
+              kps.push([
+                (cx + kpsPreds[kOff + 2 * k] * stride) / detScale,
+                (cy + kpsPreds[kOff + 2 * k + 1] * stride) / detScale,
+              ]);
+            }
+            dets.push({
+              score,
+              bbox: [
+                (cx - bboxPreds[bOff] * stride) / detScale,
+                (cy - bboxPreds[bOff + 1] * stride) / detScale,
+                (cx + bboxPreds[bOff + 2] * stride) / detScale,
+                (cy + bboxPreds[bOff + 3] * stride) / detScale,
+              ],
+              kps,
+            });
+          }
+        }
+        return _nms(dets, 0.4);
+      }
+
+      function _detectUprightRotationDeg(faces) {
+        if (!faces || !faces.length) return 0;
+        let best = faces[0];
+        let bestArea = -1;
+        for (const f of faces) {
+          const area = Math.max(0, f.bbox[2] - f.bbox[0]) * Math.max(0, f.bbox[3] - f.bbox[1]);
+          if (area > bestArea) {
+            bestArea = area;
+            best = f;
+          }
+        }
+        const kps = best.kps;
+        const eyeX = (kps[0][0] + kps[1][0]) * 0.5;
+        const eyeY = (kps[0][1] + kps[1][1]) * 0.5;
+        const mouthX = (kps[3][0] + kps[4][0]) * 0.5;
+        const mouthY = (kps[3][1] + kps[4][1]) * 0.5;
+        const dx = mouthX - eyeX;
+        const dy = mouthY - eyeY;
+        if (dy > 0 && dy >= Math.abs(dx)) return 0;
+        if (dy < 0 && Math.abs(dy) >= Math.abs(dx)) return 180;
+        if (dx < 0 && Math.abs(dx) > Math.abs(dy)) return 270;
+        if (dx > 0 && Math.abs(dx) > Math.abs(dy)) return 90;
+        return 0;
+      }
+
+      function _estimateSimilarity(srcPts, dstPts) {
+        const n = srcPts.length;
+        let sxm = 0, sym = 0, dxm = 0, dym = 0;
+        for (let i = 0; i < n; i++) {
+          sxm += srcPts[i][0]; sym += srcPts[i][1];
+          dxm += dstPts[i][0]; dym += dstPts[i][1];
+        }
+        sxm /= n; sym /= n; dxm /= n; dym /= n;
+        let denom = 0, numA = 0, numB = 0;
+        for (let i = 0; i < n; i++) {
+          const sx = srcPts[i][0] - sxm;
+          const sy = srcPts[i][1] - sym;
+          const dx = dstPts[i][0] - dxm;
+          const dy = dstPts[i][1] - dym;
+          denom += sx * sx + sy * sy;
+          numA += sx * dx + sy * dy;
+          numB += sx * dy - sy * dx;
+        }
+        const a = numA / denom;
+        const b = numB / denom;
+        const tx = dxm - (a * sxm - b * sym);
+        const ty = dym - (b * sxm + a * sym);
+        return { a, b, tx, ty };
+      }
+
+      function _warpAffine112(rgba, srcW, srcH, tform) {
+        const dstSize = 112;
+        const out = new Uint8Array(dstSize * dstSize * 3);
+        const { a, b, tx, ty } = tform;
+        const det = a * a + b * b;
+        if (det <= 1e-12) return out;
+        for (let v = 0; v < dstSize; v++) {
+          for (let u = 0; u < dstSize; u++) {
+            const ux = u - tx;
+            const vy = v - ty;
+            const sx = (a * ux + b * vy) / det;
+            const sy = (-b * ux + a * vy) / det;
+            const x0 = Math.floor(sx), y0 = Math.floor(sy);
+            const x1 = x0 + 1, y1 = y0 + 1;
+            const wx = sx - x0, wy = sy - y0;
+            const outIdx = (v * dstSize + u) * 3;
+            for (let c = 0; c < 3; c++) {
+              const p00 = (x0 >= 0 && x0 < srcW && y0 >= 0 && y0 < srcH) ? rgba[(y0 * srcW + x0) * 4 + c] : 0;
+              const p10 = (x1 >= 0 && x1 < srcW && y0 >= 0 && y0 < srcH) ? rgba[(y0 * srcW + x1) * 4 + c] : 0;
+              const p01 = (x0 >= 0 && x0 < srcW && y1 >= 0 && y1 < srcH) ? rgba[(y1 * srcW + x0) * 4 + c] : 0;
+              const p11 = (x1 >= 0 && x1 < srcW && y1 >= 0 && y1 < srcH) ? rgba[(y1 * srcW + x1) * 4 + c] : 0;
+              const val = (1 - wy) * ((1 - wx) * p00 + wx * p10) + wy * ((1 - wx) * p01 + wx * p11);
+              out[outIdx + c] = Math.max(0, Math.min(255, Math.round(val)));
+            }
+          }
+        }
+        return out;
+      }
+
+      function _assessQuality112(rgba, imgW, imgH, face, strictBlur) {
+        const x1 = Math.max(0, Math.min(imgW, Math.round(face.bbox[0])));
+        const y1 = Math.max(0, Math.min(imgH, Math.round(face.bbox[1])));
+        const x2 = Math.max(x1, Math.min(imgW, Math.round(face.bbox[2])));
+        const y2 = Math.max(y1, Math.min(imgH, Math.round(face.bbox[3])));
+        const bw = x2 - x1;
+        const bh = y2 - y1;
+        if (face.score < DET_THRESH) return { ok: false, reason: 'low_detection_confidence' };
+        if (bw < MIN_FACE_SIZE || bh < MIN_FACE_SIZE) return { ok: false, reason: 'face_too_small' };
+
+        // Sample 112x112 grayscale from bounding box via bilinear sampling
+        const gray = new Float32Array(112 * 112);
+        let sumLum = 0;
+        for (let v = 0; v < 112; v++) {
+          const sy = Math.min(imgH - 1, Math.floor(y1 + (v + 0.5) * (bh / 112)));
+          for (let u = 0; u < 112; u++) {
+            const sx = Math.min(imgW - 1, Math.floor(x1 + (u + 0.5) * (bw / 112)));
+            const idx = (sy * imgW + sx) * 4;
+            const lum = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+            gray[v * 112 + u] = lum;
+            sumLum += lum;
+          }
+        }
+        const meanLum = sumLum / (112 * 112);
+        if (meanLum < MIN_LUM) return { ok: false, reason: 'too_dark' };
+        if (meanLum > MAX_LUM) return { ok: false, reason: 'overexposed' };
+
+        let lapSum = 0, lapSqSum = 0, lapN = 0;
+        for (let y = 1; y < 111; y++) {
+          for (let x = 1; x < 111; x++) {
+            const p = y * 112 + x;
+            const lap = gray[p - 112] + gray[p + 112] + gray[p - 1] + gray[p + 1] - 4 * gray[p];
+            lapSum += lap;
+            lapSqSum += lap * lap;
+            lapN++;
+          }
+        }
+        const lapMean = lapSum / lapN;
+        const blurVar = Math.max(0, (lapSqSum / lapN) - lapMean * lapMean);
+        if (strictBlur && blurVar < MIN_BLUR_VAR) return { ok: false, reason: 'too_blurry' };
+
+        const sizeTerm = Math.min(1.0, Math.min(bw, bh) / 220.0);
+        const blurTerm = Math.min(1.0, blurVar / 300.0);
+        const qualityScore = Number((0.50 * face.score + 0.30 * sizeTerm + 0.20 * blurTerm).toFixed(4));
+        return {
+          ok: true,
+          bbox: [x1, y1, bw, bh],
+          det_score: Number(face.score.toFixed(4)),
+          blur_score: Number(blurVar.toFixed(2)),
+          luminance: Number(meanLum.toFixed(2)),
+          face_width: bw,
+          face_height: bh,
+          quality_score: qualityScore,
+        };
+      }
+
+      async function _extractFacesFromCanvas(canvas, strictQuality, checkRotation) {
+        let workCanvas = canvas;
+        let faces = await _detectSCRFD(workCanvas, DET_THRESH);
+
+        if (checkRotation) {
+          if (faces.length > 0) {
+            const rotDeg = _detectUprightRotationDeg(faces);
+            if (rotDeg !== 0) {
+              workCanvas = _rotateCanvas(workCanvas, rotDeg);
+              faces = await _detectSCRFD(workCanvas, DET_THRESH);
+            }
+          } else {
+            for (const deg of [90, 270, 180]) {
+              const rotC = _rotateCanvas(workCanvas, deg);
+              const rotFaces = await _detectSCRFD(rotC, DET_THRESH);
+              if (rotFaces.length > 0) {
+                workCanvas = rotC;
+                faces = rotFaces;
+                break;
+              }
+            }
+          }
+        }
+
+        if (!faces.length) return [];
+        const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
+        const rgba = ctx.getImageData(0, 0, workCanvas.width, workCanvas.height).data;
+        const out = [];
+
+        for (const f of faces) {
+          const q = _assessQuality112(rgba, workCanvas.width, workCanvas.height, f, strictQuality);
+          if (!q.ok) continue;
+
+          const tform = _estimateSimilarity(f.kps, ARCFACE_DST);
+          const crop112 = _warpAffine112(rgba, workCanvas.width, workCanvas.height, tform);
+          const recBlob = new Float32Array(3 * 112 * 112);
+          const pSize = 112 * 112;
+          for (let i = 0; i < pSize; i++) {
+            recBlob[i] = (crop112[i * 3] - 127.5) / 127.5;
+            recBlob[pSize + i] = (crop112[i * 3 + 1] - 127.5) / 127.5;
+            recBlob[2 * pSize + i] = (crop112[i * 3 + 2] - 127.5) / 127.5;
+          }
+          const recTensor = new ort.Tensor('float32', recBlob, [1, 3, 112, 112]);
+          const recOut = await recSession.run({ [recSession.inputNames[0]]: recTensor });
+          const rawEmb = recOut[recSession.outputNames[0]].data;
+
+          let sumSq = 0;
+          for (let i = 0; i < rawEmb.length; i++) sumSq += rawEmb[i] * rawEmb[i];
+          const norm = Math.sqrt(sumSq);
+          if (norm <= 1e-8) continue;
+          const normed = new Array(rawEmb.length);
+          for (let i = 0; i < rawEmb.length; i++) normed[i] = Number((rawEmb[i] / norm).toFixed(6));
+
+          out.push({
+            bbox: q.bbox,
+            det_score: q.det_score,
+            blur_score: q.blur_score,
+            luminance: q.luminance,
+            face_width: q.face_width,
+            face_height: q.face_height,
+            quality_score: q.quality_score,
+            embedding: normed,
+          });
+        }
+        return out;
+      }
+
+      async function analyzeSource(source, { fastMode = false, strictQuality = false, checkRotation = true } = {}) {
+        await ensureReady();
+        const canvas = await _sourceToCanvas(source, fastMode ? 800 : 1280);
+        if (!canvas) return [];
+        return await _extractFacesFromCanvas(canvas, strictQuality, checkRotation);
+      }
+
+      async function sha256File(file) {
+        if (!file || !file.arrayBuffer) return null;
+        const buf = new Uint8Array(await file.arrayBuffer());
+        return await _sha256Hex(buf);
+      }
+
+      return { ensureReady, analyzeSource, sha256File, get isReady() { return isReady; } };
+    })();
+
+    async function retryBrowserModelPreload() {
+      try {
+        await VeriFaceInsightFace.ensureReady();
+        document.getElementById('model-preload-overlay')?.classList.add('hidden');
+        await initApp();
+      } catch (e) {}
+    }
     let activeTab = 'dashboard';
     let studentSelfieFile = null;
     let studentLoginCameraStream = null;
@@ -2280,14 +2974,22 @@
           setStudentLoginStatus('Camera warming up — retrying...');
           return;
         }
-        const formData = new FormData();
-        formData.append('roll_number', rollNum);
-        formData.append('photo', snapFile);
+        const faces = await VeriFaceInsightFace.analyzeSource(snapFile, { fastMode: true, strictQuality: false });
+        if (!faces || !faces.length) {
+          setStudentLoginStatus('No face visible — center face & light (retrying...)');
+          return;
+        }
+        const primaryFace = faces.reduce((best, f) =>
+          (f.face_width * f.face_height > best.face_width * best.face_height ? f : best), faces[0]);
 
         const res = await fetch(`${API_BASE}/users/student-biometric-login/`, {
           method: 'POST',
           cache: 'no-store',
-          body: formData
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            roll_number: rollNum,
+            embedding: primaryFace.embedding,
+          }),
         });
 
         if (studentLoginSessionCompleted || state.currentUserRole !== 'student') return;
@@ -3294,10 +3996,10 @@
         if (modalStatus) modalStatus.textContent = 'Finalizing Roster...';
       } else {
         if (label) label.textContent = `Analyzing Photo ${data.current} of ${data.total}...`;
-        if (detail) detail.textContent = `${data.faces_detected || 0} faces detected in frame. Computing 128-D Euclidean distances...`;
+        if (detail) detail.textContent = `${data.faces_detected || 0} faces detected. Computing 512-D cosine similarities...`;
         if (btnText) btnText.textContent = `Scanning Photo ${data.current}/${data.total} (${pct}%)...`;
         if (modalTitle) modalTitle.textContent = `Scanning Photo ${data.current} of ${data.total}...`;
-        if (modalSubtitle) modalSubtitle.textContent = `Angle ${data.current} analyzed with dlib 128-D biometrics`;
+        if (modalSubtitle) modalSubtitle.textContent = `Angle ${data.current} analyzed with InsightFace 512-D biometrics`;
         if (modalStatus) modalStatus.textContent = `${pct}% Scanned`;
       }
     }
@@ -3353,7 +4055,7 @@
         avgAttend: '82.0%',
         classesTaken: 10,
         badge: 'B.Tech IT • 4th Yr • IT801',
-        heroDesc: 'Multi-face capture for IT801 using dlib 128-D embedding matrix.'
+        heroDesc: 'Multi-face capture for IT801 using in-browser InsightFace 512-D embedding matrix.'
       },
       'prof_ananya': {
         name: 'Prof. Ananya Mukherjee',
@@ -3744,7 +4446,7 @@
             <div class="min-w-0">
               <div class="font-bold truncate">${s.first_name} ${s.last_name} (${s.roll_number || 'No Roll'})</div>
               <div class="text-[10px] ${s.has_registered_face ? 'text-secondary' : 'text-amber-800 font-semibold'} truncate">
-                ${s.has_registered_face ? 'Centroid biometric indexed (128-D vector)' : 'No face embeddings in database'}
+                ${s.has_registered_face ? 'InsightFace buffalo_l indexed (512-D vector)' : 'No face embeddings in database'}
               </div>
             </div>
           </div>
@@ -3766,11 +4468,27 @@
       input.accept = 'image/*';
       input.onchange = async (e) => {
         if (!e.target.files.length) return;
-        const formData = new FormData();
-        Array.from(e.target.files).forEach(f => formData.append('photos', f));
-        
+        const files = Array.from(e.target.files).slice(0, 5);
         try {
-          alert(`Uploading ${e.target.files.length} photo(s) for ${studentName} to extract 128-D facial vector...`);
+          const extracted = [];
+          for (let idx = 0; idx < files.length; idx++) {
+            const f = files[idx];
+            const faces = await VeriFaceInsightFace.analyzeSource(f, { strictQuality: true });
+            if (faces.length === 1) {
+              extracted.push({
+                ...faces[0],
+                image_sha256: await VeriFaceInsightFace.sha256File(f),
+                source_path: f.name || `enroll_${idx}.jpg`,
+              });
+            }
+          }
+          if (!extracted.length) {
+            alert('No clear single-person face detected in the selected photo(s).');
+            return;
+          }
+          const formData = new FormData();
+          formData.append('embeddings', JSON.stringify(extracted));
+          files.forEach(f => formData.append('photos', f));
           const res = await authFetch(`${API_BASE}/users/${studentId}/register-face/`, {
             method: 'POST',
             body: formData
@@ -5070,19 +5788,27 @@
           return;
         }
 
-        const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
-        if (!blob) return;
+        const faces = await VeriFaceInsightFace.analyzeSource(canvas, { fastMode: true, strictQuality: false });
+        if (!faces || !faces.length) {
+          setKioskStatus('No face visible in frame — center face & add light');
+          return;
+        }
 
         const sessionSlot = document.getElementById('scan-session-slot')?.value || 'SESSION_1';
-        const formData = new FormData();
-        formData.append('class_id', state.selectedClassId || 1);
-        if (state.selectedSubjectId) formData.append('subject_id', state.selectedSubjectId);
-        formData.append('session_slot', sessionSlot);
-        formData.append('photo', new File([blob], `kiosk_${Date.now()}.jpg`, { type: 'image/jpeg' }));
-
         const res = await authFetch(`${API_BASE}/attendance/kiosk-check-in/`, {
           method: 'POST',
-          body: formData
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            class_id: state.selectedClassId || 1,
+            subject_id: state.selectedSubjectId || null,
+            session_slot: sessionSlot,
+            embeddings: faces.map((f) => ({
+              embedding: f.embedding,
+              det_score: f.det_score,
+              blur_score: f.blur_score,
+              bbox: f.bbox,
+            })),
+          }),
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -5215,9 +5941,8 @@
             const img = new Image();
             img.onload = () => {
               try {
-                // Optimal 800px max dimension: guaranteed dlib HOG receptive field match
-                // and strictly stays within Render's 512MB RAM budget.
-                const maxDim = 800;
+                // Optimal 1280px max dimension for InsightFace buffalo_l client-side processing
+                const maxDim = 1280;
                 let w = img.width;
                 let h = img.height;
                 if (w > maxDim || h > maxDim) {
@@ -5446,7 +6171,7 @@
       const btn = document.getElementById('btn-process-ai');
       const text = document.getElementById('btn-process-text');
       btn.disabled = true;
-      text.textContent = 'Analyzing 128-D Biometrics with dlib...';
+      text.textContent = 'Analyzing 512-D Biometrics in Browser...';
 
       // 1. Open the Full-Screen AI Scanning Modal
       const modal = document.getElementById('ai-scan-modal');
@@ -5462,9 +6187,9 @@
         if (modalBar) modalBar.style.width = '10%';
         if (modalPct) modalPct.textContent = '10%';
         if (modalFraction) modalFraction.textContent = `0 of ${state.stagedFiles.length} photos`;
-        if (modalTitle) modalTitle.textContent = `Starting AI Scan (${state.stagedFiles.length} Photos)...`;
-        if (modalFaces) modalFaces.textContent = 'Connecting to dlib pipeline...';
-        if (modalStatus) modalStatus.textContent = 'Streaming frames';
+        if (modalTitle) modalTitle.textContent = `Scanning Locally in Browser (${state.stagedFiles.length} Photos)...`;
+        if (modalFaces) modalFaces.textContent = 'Running InsightFace buffalo_l in browser...';
+        if (modalStatus) modalStatus.textContent = 'Detecting faces locally';
       }
 
       // 2. Open inline progress box
@@ -5478,24 +6203,50 @@
         const fraction = document.getElementById('scan-progress-fraction');
         if (bar) bar.style.width = '10%';
         if (pctBadge) pctBadge.textContent = '10%';
-        if (label) label.textContent = `Starting AI Biometric Scan of ${state.stagedFiles.length} photo(s)...`;
-        if (detail) detail.textContent = 'Streaming high-resolution frame data to dlib pipeline...';
+        if (label) label.textContent = `Running Browser InsightFace Scan on ${state.stagedFiles.length} photo(s)...`;
+        if (detail) detail.textContent = 'Extracting 512-D embeddings locally (zero server RAM)...';
         if (fraction) fraction.textContent = `0 / ${state.stagedFiles.length} scanned`;
       }
 
       try {
-        const sessionSlot = document.getElementById('scan-session-slot')?.value || 'SESSION_1';
-        const formData = new FormData();
-        formData.append('class_id', state.selectedClassId);
-        if (state.selectedSubjectId) {
-          formData.append('subject_id', state.selectedSubjectId);
+        const extractedEmbeddings = [];
+        const totalPhotos = state.stagedFiles.length;
+        for (let i = 0; i < totalPhotos; i++) {
+          const f = state.stagedFiles[i];
+          const faces = await VeriFaceInsightFace.analyzeSource(f, { fastMode: false, strictQuality: false });
+          for (const face of faces) {
+            extractedEmbeddings.push({
+              photo_index: i + 1,
+              embedding: face.embedding,
+              det_score: face.det_score,
+              blur_score: face.blur_score,
+              bbox: face.bbox,
+            });
+          }
+          const pct = Math.min(90, Math.max(15, Math.round(((i + 1) / totalPhotos) * 85)));
+          if (modalBar) modalBar.style.width = `${pct}%`;
+          if (modalPct) modalPct.textContent = `${pct}%`;
+          if (modalFraction) modalFraction.textContent = `${i + 1} of ${totalPhotos} photos`;
+          if (modalFaces) modalFaces.textContent = `${extractedEmbeddings.length} face(s) extracted locally`;
+          const bar = document.getElementById('scan-progress-bar');
+          const pctBadge = document.getElementById('scan-progress-percentage');
+          const fraction = document.getElementById('scan-progress-fraction');
+          if (bar) bar.style.width = `${pct}%`;
+          if (pctBadge) pctBadge.textContent = `${pct}%`;
+          if (fraction) fraction.textContent = `${i + 1} / ${totalPhotos} scanned`;
         }
-        formData.append('session_slot', sessionSlot);
-        state.stagedFiles.forEach(f => formData.append('photos', f));
 
+        const sessionSlot = document.getElementById('scan-session-slot')?.value || 'SESSION_1';
         const res = await authFetch(`${API_BASE}/attendance/process-photos/`, {
           method: 'POST',
-          body: formData
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            class_id: state.selectedClassId,
+            subject_id: state.selectedSubjectId || null,
+            session_slot: sessionSlot,
+            total_photos_processed: totalPhotos,
+            embeddings: extractedEmbeddings,
+          }),
         });
 
         if (res.ok) {
@@ -5606,7 +6357,7 @@
                   <span class="material-symbols-outlined text-[16px] text-primary">fingerprint</span>
                   <span>AI Biometric Match Breakdown</span>
                 </span>
-                <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold">Threshold: 0.75</span>
+                <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold">Cosine Threshold: 0.42</span>
               </div>
               <div class="space-y-2 text-[11px]">
                 ${draft.match_details.map((m, mIdx) => {
@@ -5700,7 +6451,7 @@
               </div>
               <div class="min-w-0">
                 <div class="font-bold text-xs truncate">${s.name}</div>
-                <div class="text-[11px] text-secondary truncate">Roll: ${s.roll_number || 'IT2026'} • 128-D Enrolled</div>
+                <div class="text-[11px] text-secondary truncate">Roll: ${s.roll_number || 'IT2026'} • 512-D Enrolled</div>
                 ${!s.is_present && closestUnmatched ? `<div class="text-[10px] font-mono text-amber-600 dark:text-amber-400 font-semibold mt-0.5">Closest detected face dist: ${Number(closestUnmatched.distance).toFixed(3)} (threshold 0.75)</div>` : ''}
               </div>
             </div>
@@ -6052,7 +6803,7 @@
               ${hasFace ? `
                 <span class="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold flex items-center gap-1 shrink-0">
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                  <span>128-D Enrolled</span>
+                  <span>512-D Enrolled</span>
                 </span>
               ` : `
                 <span class="px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-[10px] font-bold flex items-center gap-1 shrink-0">
@@ -6539,7 +7290,7 @@
       if (saveBtn) saveBtn.disabled = true;
       if (saveLabel) {
         saveLabel.innerHTML = stagedStudentPhotos.length > 0 
-          ? '<span class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span> Extracting 128-D Biometrics...'
+          ? '<span class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span> Extracting 512-D Biometrics in Browser...'
           : 'Saving Student...';
       }
 
@@ -6552,6 +7303,32 @@
       formData.append('department', dept);
       if (clsId) formData.append('student_class_id', clsId);
       formData.append('photo_source', studentPhotoMode);
+
+      if (stagedStudentPhotos.length > 0) {
+        const extracted = [];
+        for (let idx = 0; idx < stagedStudentPhotos.length; idx++) {
+          const p = stagedStudentPhotos[idx];
+          const faces = await VeriFaceInsightFace.analyzeSource(p, { strictQuality: true });
+          if (!faces.length) {
+            alert(`Photo "${p.name || idx + 1}" had no clear, well-lit face. Please upload clear single-person photos.`);
+            if (saveBtn) saveBtn.disabled = false;
+            if (saveLabel) saveLabel.textContent = origText;
+            return;
+          }
+          if (faces.length > 1) {
+            alert(`Photo "${p.name || idx + 1}" contains multiple faces. Please use a single-person photo for enrollment.`);
+            if (saveBtn) saveBtn.disabled = false;
+            if (saveLabel) saveLabel.textContent = origText;
+            return;
+          }
+          extracted.push({
+            ...faces[0],
+            image_sha256: await VeriFaceInsightFace.sha256File(p),
+            source_path: p.name || `student_${idx}.jpg`,
+          });
+        }
+        formData.append('embeddings', JSON.stringify(extracted));
+      }
 
       stagedStudentPhotos.forEach(p => {
         formData.append('photos', p);
@@ -6580,7 +7357,7 @@
         showLiveToast({
           title: hasFace ? '🎉 Student & Face Biometrics Saved!' : '✅ Student Profile Saved',
           message: hasFace
-            ? `${fName} ${lName} enrolled with 128-D face embeddings across ${stagedStudentPhotos.length} angle(s)!`
+            ? `${fName} ${lName} enrolled with InsightFace 512-D embeddings across ${stagedStudentPhotos.length} angle(s)!`
             : `${fName} ${lName} enrolled successfully.`,
           type: 'success',
           icon: hasFace ? 'face' : 'check_circle',
@@ -7853,14 +8630,20 @@
       }
     });
 
-    // Run on page load
-    window.addEventListener('DOMContentLoaded', () => {
+    // Run on page load: enforce InsightFace buffalo_l browser preload before opening app
+    window.addEventListener('DOMContentLoaded', async () => {
       syncHeaderClearance();
       const hdr = document.querySelector('header');
       if (hdr && typeof ResizeObserver !== 'undefined') {
         new ResizeObserver(syncHeaderClearance).observe(hdr);
       }
-      initApp();
+      try {
+        await VeriFaceInsightFace.ensureReady();
+        document.getElementById('model-preload-overlay')?.classList.add('hidden');
+        await initApp();
+      } catch (err) {
+        console.error('Preload failed:', err);
+      }
     });
     window.addEventListener('resize', syncHeaderClearance);
   </script>

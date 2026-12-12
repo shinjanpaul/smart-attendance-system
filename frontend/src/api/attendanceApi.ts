@@ -1,4 +1,4 @@
-import {
+import type {
   StudentClass,
   Subject,
   Student,
@@ -7,6 +7,7 @@ import {
   ConfirmResponse,
   AttendanceLog
 } from '../types/attendance';
+import { analyzeImageInBrowser } from '../ai/insightfaceBrowser';
 
 export const API_BASE_URL =
   (import.meta as any).env?.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
@@ -161,19 +162,31 @@ export async function processClassroomPhotos(
   subjectId: number | null,
   photos: File[]
 ): Promise<DraftResult> {
-  const formData = new FormData();
-  formData.append('class_id', String(classId));
-  if (subjectId) {
-    formData.append('subject_id', String(subjectId));
-  }
-  photos.forEach((photo) => {
-    formData.append('photos', photo);
-  });
-
   try {
+    const embeddings = [];
+    for (let i = 0; i < photos.length; i++) {
+      const faces = await analyzeImageInBrowser(photos[i], { fastMode: false, strictQuality: false });
+      for (const f of faces) {
+        embeddings.push({
+          photo_index: i + 1,
+          embedding: f.embedding,
+          det_score: f.det_score,
+          blur_score: f.blur_score,
+          bbox: f.bbox,
+        });
+      }
+    }
+
     const res = await fetch(`${API_BASE_URL}/attendance/process-photos/`, {
       method: 'POST',
-      body: formData,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        class_id: classId,
+        subject_id: subjectId,
+        session_slot: 'SESSION_1',
+        total_photos_processed: photos.length,
+        embeddings,
+      }),
     });
     if (res.ok) {
       return await res.json();
@@ -291,7 +304,15 @@ export async function confirmAttendance(payload: ConfirmPayload): Promise<Confir
  * Register student face embeddings (1 to 5 photos)
  */
 export async function registerFace(studentId: number, photos: File[]): Promise<any> {
+  const extracted = [];
+  for (let i = 0; i < photos.length; i++) {
+    const faces = await analyzeImageInBrowser(photos[i], { strictQuality: true });
+    if (faces.length === 1) {
+      extracted.push({ ...faces[0], source_path: photos[i].name || `enroll_${i}.jpg` });
+    }
+  }
   const formData = new FormData();
+  formData.append('embeddings', JSON.stringify(extracted));
   photos.forEach((file) => formData.append('photos', file));
 
   const res = await fetch(`${API_BASE_URL}/users/${studentId}/register-face/`, {

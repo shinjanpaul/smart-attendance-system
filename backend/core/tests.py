@@ -809,6 +809,75 @@ class AttendanceAPITestCase(TestCase):
             self.assertEqual(report2['images_skipped_cached'], 2)
             self.assertEqual(report2['faces_accepted'], 0)
 
+    def test_27_browser_extracted_512d_embeddings_zero_server_model_ram(self):
+        """
+        Verifies all attendance, kiosk, biometric login, and enrollment endpoints
+        work purely from browser-extracted 512-D embeddings under CLIENT_SIDE_INFERENCE_ONLY=True.
+        """
+        from unittest.mock import patch
+        raw_ayush = _load_sample_photo_bytes('Ayush.jpeg')
+        if not raw_ayush:
+            self.skipTest("Sample image Ayush.jpeg not found.")
+
+        img = decode_image_with_exif(raw_ayush)
+        ayush_vec = generate_embedding(img)
+        self.assertEqual(len(ayush_vec), 512)
+
+        with patch('core.views.CLIENT_SIDE_INFERENCE_ONLY', True), \
+             patch('core.ai_engine.CLIENT_SIDE_INFERENCE_ONLY', True), \
+             patch('core.ai_engine.get_face_analysis', side_effect=AssertionError("Server ONNX model must not load")):
+            # 1. Admin enrolls student via browser-extracted embeddings JSON
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+            r_enroll = self.client.post(f'/api/users/{self.student1.id}/register-face/', {
+                'embeddings': [{
+                    'embedding': ayush_vec,
+                    'det_score': 0.91,
+                    'blur_score': 200.0,
+                    'face_width': 350,
+                    'face_height': 410,
+                    'quality_score': 0.92,
+                }],
+            }, format='json')
+            self.assertEqual(r_enroll.status_code, status.HTTP_200_OK)
+            self.assertTrue(r_enroll.data['has_registered_face'])
+
+            # 2. Student biometric login via browser-extracted embedding JSON
+            self.client.credentials()
+            r_login = self.client.post('/api/users/student-biometric-login/', {
+                'roll_number': self.student1.roll_number,
+                'embedding': ayush_vec,
+            }, format='json')
+            self.assertEqual(r_login.status_code, status.HTTP_200_OK)
+            self.assertIn('token', r_login.data)
+
+            # 3. Teacher classroom process-photos via browser-extracted embeddings JSON
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+            r_proc = self.client.post('/api/attendance/process-photos/', {
+                'class_id': self.class_csea.id,
+                'subject_id': self.subject.id,
+                'session_slot': 'SESSION_1',
+                'total_photos_processed': 1,
+                'embeddings': [
+                    {'photo_index': 1, 'embedding': ayush_vec, 'det_score': 0.91},
+                    {'photo_index': 1, 'embedding': _make_unit_vec(777), 'det_score': 0.88},
+                ],
+            }, format='json')
+            self.assertEqual(r_proc.status_code, status.HTTP_200_OK)
+            self.assertEqual(r_proc.data['present_count'], 1)
+            self.assertEqual(r_proc.data['unmatched_faces_count'], 1)
+            self.assertEqual(r_proc.data['present_students'][0]['id'], self.student1.id)
+
+            # 4. Kiosk 1-by-1 check-in via browser-extracted embeddings JSON
+            r_kiosk = self.client.post('/api/attendance/kiosk-check-in/', {
+                'class_id': self.class_csea.id,
+                'subject_id': self.subject.id,
+                'session_slot': 'SESSION_2',
+                'embeddings': [{'embedding': ayush_vec, 'det_score': 0.91}],
+            }, format='json')
+            self.assertEqual(r_kiosk.status_code, status.HTTP_200_OK)
+            self.assertTrue(r_kiosk.data['matched'])
+            self.assertEqual(r_kiosk.data['matches'][0]['student_id'], self.student1.id)
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer

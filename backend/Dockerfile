@@ -1,9 +1,10 @@
-# Production Dockerfile for VeriFace AI on Render.com
+# Production Dockerfile for VeriFace AI on Render.com (512MB RAM Safe - Browser Inference)
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8000
+ENV CLIENT_SIDE_INFERENCE_ONLY=True
 ENV FACE_MODEL_NAME=buffalo_l
 ENV FACE_DET_SIZE=640
 ENV FACE_DETECTION_THRESHOLD=0.50
@@ -14,21 +15,14 @@ ENV FACE_MATCH_MARGIN=0.08
 
 WORKDIR /app
 
-# Install minimal system dependencies required for OpenCV and InsightFace
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libgl1 \
-    libglib2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --upgrade pip
 
-RUN pip install --no-cache-dir --upgrade pip wheel setuptools
-
-# Copy and install application requirements (includes insightface + onnxruntime)
+# Install lightweight web-server requirements only (model runs in user's browser via onnxruntime-web)
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Verify InsightFace & ONNX Runtime import cleanly
-RUN python -c "import insightface, onnxruntime; print('InsightFace Engine Ready! Providers:', onnxruntime.get_available_providers())"
+# Verify lightweight NumPy matching engine imports with minimal RAM
+RUN python -c "import numpy, django; print('Slim VeriFace Backend Ready (Browser InsightFace Mode)!')"
 
 # Copy application source code
 COPY . .

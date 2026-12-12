@@ -1,0 +1,5 @@
+-r requirements.txt
+opencv-python-headless>=4.9.0.80
+insightface>=0.7.3
+onnxruntime>=1.17.0
+requests>=2.31.0

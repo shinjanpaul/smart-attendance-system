@@ -4,13 +4,9 @@ django-cors-headers>=4.3.0
 psycopg2-binary>=2.9.9
 dj-database-url>=2.1.0
 whitenoise>=6.6.0
-opencv-python-headless>=4.9.0.80
 pillow>=10.2.0
 pillow-heif>=0.16.0
 numpy<2.0.0,>=1.26.4
-insightface>=0.7.3
-onnxruntime>=1.17.0
 python-dotenv>=1.0.1
 channels>=4.0.0
 daphne>=4.0.0
-
