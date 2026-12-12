@@ -24,10 +24,10 @@ def test_photo(image_path):
     output_img = img.copy()
     for idx, (x, y, w, h) in enumerate(faces, 1):
         print(f"  Face #{idx}: Box = (x={x}, y={y}, w={w}, h={h})")
-        # Crop & generate 128-D embedding to verify MobileFaceNet inference
+        # Crop & generate 512-D embedding to verify InsightFace buffalo_l inference
         crop = crop_and_preprocess_face(img, (x, y, w, h))
         emb = generate_embedding(crop)
-        print(f"    MobileFaceNet Embedding generated! Vector length: {len(emb)}")
+        print(f"    InsightFace (buffalo_l) Embedding generated! Vector length: {len(emb)}")
         
         # Draw bounding box on output image
         cv2.rectangle(output_img, (x, y), (x + w, y + h), (0, 255, 0), 2)

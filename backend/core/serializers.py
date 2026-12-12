@@ -84,7 +84,11 @@ class UserSerializer(serializers.ModelSerializer):
         return user
 
     def get_has_registered_face(self, obj):
-        return bool(obj.face_embedding)
+        from .ai_engine import _parse_embedding_bank
+        if _parse_embedding_bank(obj.face_embedding):
+            return True
+        from .face_registry import get_local_registry
+        return bool(get_local_registry().get_student_vectors(obj.id))
 
     def get_attendance_stats(self, obj):
         if obj.role != 'STUDENT':

@@ -1,138 +1,247 @@
 """
-Backend AI Face Recognition Engine for Smart Attendance System
-Uses dlib-based face_recognition library (128-D ResNet Vector) for Face Identification.
-Reference project: C:/Users/shinj/face_recognition
+Backend AI Face Recognition Engine for Smart Attendance System.
+
+Uses InsightFace (`FaceAnalysis`) with the pretrained `buffalo_l` model:
+- Detection: SCRFD (`det_10g.onnx`)
+- Recognition: ArcFace ResNet-50 (`w600k_r50.onnx`, 512-D L2-normalized embeddings)
+
+All detection, embedding extraction, and cosine-similarity matching run locally
+using cached model weights in `~/.insightface/models/buffalo_l/` and the local
+persistent recognition database (`core.face_registry.LocalFaceRegistry`).
 """
 
+import io
+import json
+import logging
 import os
 import threading
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
 import cv2
 import numpy as np
-import face_recognition
-
-YUNET_MODEL_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "ai_models",
-    "face_detection_yunet_2023mar.onnx",
-)
-YUNET_SCORE_THRESHOLD = float(os.getenv("YUNET_SCORE_THRESHOLD", "0.55"))
-YUNET_NMS_THRESHOLD = float(os.getenv("YUNET_NMS_THRESHOLD", "0.3"))
-YUNET_TOP_K = int(os.getenv("YUNET_TOP_K", "5000"))
-
-_yunet_thread_local = threading.local()
-
-
-def _get_yunet_detector(width, height):
-    """Returns a thread-local ShiqiYu/libfacedetection YuNet ONNX detector configured for (width, height)."""
-    if not os.path.exists(YUNET_MODEL_PATH):
-        raise FileNotFoundError(f"YuNet model missing at {YUNET_MODEL_PATH}")
-    det = getattr(_yunet_thread_local, "detector", None)
-    if det is None:
-        det = cv2.FaceDetectorYN.create(
-            YUNET_MODEL_PATH,
-            "",
-            (int(width), int(height)),
-            YUNET_SCORE_THRESHOLD,
-            YUNET_NMS_THRESHOLD,
-            YUNET_TOP_K,
-        )
-        _yunet_thread_local.detector = det
-    else:
-        det.setInputSize((int(width), int(height)))
-    return det
-
-
-def detect_yunet_locations(img_rgb):
-    """
-    Runs ShiqiYu/libfacedetection (YuNet ONNX via cv2.FaceDetectorYN) with zero fallback.
-    Returns (locations_trbl, bboxes_xywh) clamped cleanly inside image bounds.
-    """
-    frame = ensure_8bit_rgb(img_rgb)
-    if frame is None or frame.size == 0:
-        return [], []
-    fh, fw = frame.shape[:2]
-    if fh < 20 or fw < 20:
-        return [], []
-
-    bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-    det = _get_yunet_detector(fw, fh)
-    _, faces = det.detect(bgr)
-    if faces is None or len(faces) == 0:
-        return [], []
-
-    locations = []
-    bboxes = []
-    for f in faces:
-        x, y, w, h = [int(round(v)) for v in f[:4]]
-        if w < 12 or h < 12:
-            continue
-        left = max(0, x)
-        top = max(0, y)
-        right = min(fw, x + w)
-        bottom = min(fh, y + h)
-        if right - left < 12 or bottom - top < 12:
-            continue
-        locations.append((top, right, bottom, left))
-        bboxes.append((left, top, right - left, bottom - top))
-    return locations, bboxes
+import onnxruntime as ort
+from PIL import Image, ImageOps
 
 try:
     import pillow_heif
+
     pillow_heif.register_heif_opener()
 except Exception:
     pass
 
-# Configurable matching threshold (standard safe dlib distance threshold: 0.60 - 0.65)
-MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.65"))
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Configurable InsightFace & Matching Parameters (via environment variables)
+# ---------------------------------------------------------------------------
+FACE_MODEL_NAME = os.getenv("FACE_MODEL_NAME", "buffalo_l").strip() or "buffalo_l"
+INSIGHTFACE_ROOT = os.path.expanduser(os.getenv("INSIGHTFACE_ROOT", "~/.insightface"))
+REQUIRED_MODEL_FILES = ("det_10g.onnx", "w600k_r50.onnx")
+
+FACE_EMBEDDING_DIM = 512
+FACE_DET_SIZE = int(os.getenv("FACE_DET_SIZE", "640"))
+FACE_DETECTION_THRESHOLD = float(os.getenv("FACE_DETECTION_THRESHOLD", "0.50"))
+FACE_MIN_SIZE = int(os.getenv("FACE_MIN_SIZE", "40"))
+FACE_MIN_BLUR_VARIANCE = float(os.getenv("FACE_MIN_BLUR_VARIANCE", "25.0"))
+FACE_MIN_LUMINANCE = float(os.getenv("FACE_MIN_LUMINANCE", "18.0"))
+FACE_MAX_LUMINANCE = float(os.getenv("FACE_MAX_LUMINANCE", "245.0"))
+
+# Cosine similarity thresholds for InsightFace buffalo_l (range [-1, 1], higher = closer)
+MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.42"))
+MATCH_MARGIN = float(os.getenv("FACE_MATCH_MARGIN", "0.08"))
+MAX_EMBEDDINGS_PER_STUDENT = int(os.getenv("FACE_MAX_EMBEDDINGS_PER_STUDENT", "10"))
+DUPLICATE_SIMILARITY_THRESHOLD = float(os.getenv("FACE_DUPLICATE_SIMILARITY_THRESHOLD", "0.96"))
+
+INSIGHTFACE_ALLOW_DOWNLOAD = os.getenv("INSIGHTFACE_ALLOW_DOWNLOAD", "True").lower() in (
+    "true",
+    "1",
+    "t",
+    "yes",
+)
+
+_app_lock = threading.RLock()
+_face_app = None
+_active_providers: List[str] = []
 
 
-import io
-from PIL import Image, ImageOps
+def get_model_dir() -> Path:
+    return Path(INSIGHTFACE_ROOT) / "models" / FACE_MODEL_NAME
 
-def ensure_8bit_rgb(img):
+
+def verify_model_cache(allow_download: bool = INSIGHTFACE_ALLOW_DOWNLOAD) -> Dict[str, Any]:
     """
-    Guarantees that the input is a C-contiguous 8-bit unsigned integer RGB image
-    with exactly 3 channels (H, W, 3), strictly satisfying dlib's is_image_type() check.
-    Prevents dlib 'Unsupported image type, must be 8bit gray or RGB image.' errors.
+    Verifies whether the pretrained `buffalo_l` ONNX weights exist locally.
+    Never triggers network download if the expected files are already cached.
     """
+    model_dir = get_model_dir()
+    found_files = sorted(p.name for p in model_dir.glob("*.onnx")) if model_dir.is_dir() else []
+    missing = [req for req in REQUIRED_MODEL_FILES if not (model_dir / req).is_file()]
+    cached = model_dir.is_dir() and len(missing) == 0
+    if not cached and not allow_download:
+        raise FileNotFoundError(
+            f"InsightFace model '{FACE_MODEL_NAME}' is not cached in '{model_dir}'. "
+            f"Missing: {missing}. Download the model once with internet access before running offline."
+        )
+    return {
+        "model_name": FACE_MODEL_NAME,
+        "model_dir": str(model_dir),
+        "cached": cached,
+        "onnx_files": found_files,
+        "missing_required": missing,
+    }
+
+
+def select_execution_providers() -> List[str]:
+    """
+    Selects the best supported ONNX Runtime execution provider on this host,
+    always including CPUExecutionProvider as fallback.
+    """
+    available = ort.get_available_providers()
+    override = os.getenv("INSIGHTFACE_PROVIDERS", "").strip()
+    if override:
+        requested = [p.strip() for p in override.split(",") if p.strip()]
+        selected = [p for p in requested if p in available]
+        if "CPUExecutionProvider" not in selected and "CPUExecutionProvider" in available:
+            selected.append("CPUExecutionProvider")
+        if selected:
+            return selected
+
+    priority = [
+        "CUDAExecutionProvider",
+        "CoreMLExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    selected = [p for p in priority if p in available]
+    if not selected:
+        selected = ["CPUExecutionProvider"]
+    return selected
+
+
+def get_face_analysis():
+    """
+    Returns the process-wide singleton InsightFace FaceAnalysis (`buffalo_l`) instance.
+    Loads directly from `~/.insightface/models/buffalo_l/` once cached.
+    """
+    global _face_app, _active_providers
+    with _app_lock:
+        if _face_app is not None:
+            return _face_app
+
+        from insightface.app import FaceAnalysis
+
+        cache_info = verify_model_cache(allow_download=INSIGHTFACE_ALLOW_DOWNLOAD)
+        model_dir = Path(cache_info["model_dir"])
+        providers = select_execution_providers()
+        det_size = (FACE_DET_SIZE, FACE_DET_SIZE)
+
+        # Pass direct local directory when already cached so InsightFace performs zero network checks.
+        model_arg = str(model_dir) if cache_info["cached"] else FACE_MODEL_NAME
+        init_kwargs: Dict[str, Any] = {
+            "name": model_arg,
+            "allowed_modules": ["detection", "recognition"],
+            "providers": providers,
+        }
+        if not cache_info["cached"]:
+            init_kwargs["root"] = INSIGHTFACE_ROOT
+
+        try:
+            app = FaceAnalysis(**init_kwargs)
+            app.prepare(ctx_id=0, det_size=det_size, det_thresh=FACE_DETECTION_THRESHOLD)
+            _active_providers = providers
+        except Exception as exc:
+            if providers != ["CPUExecutionProvider"]:
+                logger.warning(
+                    "InsightFace init failed with providers %s (%s); falling back to CPUExecutionProvider.",
+                    providers,
+                    exc,
+                )
+                fallback_kwargs = dict(init_kwargs, providers=["CPUExecutionProvider"])
+                app = FaceAnalysis(**fallback_kwargs)
+                app.prepare(ctx_id=-1, det_size=det_size, det_thresh=FACE_DETECTION_THRESHOLD)
+                _active_providers = ["CPUExecutionProvider"]
+            else:
+                raise
+
+        post_cache = verify_model_cache(allow_download=False)
+        logger.info(
+            "InsightFace '%s' initialized from '%s' using providers=%s (files=%s)",
+            FACE_MODEL_NAME,
+            post_cache["model_dir"],
+            _active_providers,
+            post_cache["onnx_files"],
+        )
+        _face_app = app
+        return _face_app
+
+
+def get_engine_diagnostics() -> Dict[str, Any]:
+    """Returns non-sensitive engine configuration and status metadata."""
+    cache_info = verify_model_cache(allow_download=False) if get_model_dir().exists() else {
+        "model_name": FACE_MODEL_NAME,
+        "model_dir": str(get_model_dir()),
+        "cached": False,
+        "onnx_files": [],
+        "missing_required": list(REQUIRED_MODEL_FILES),
+    }
+    return {
+        "engine": "insightface",
+        "model_name": FACE_MODEL_NAME,
+        "embedding_dim": FACE_EMBEDDING_DIM,
+        "model_cache": cache_info,
+        "available_providers": ort.get_available_providers(),
+        "active_providers": list(_active_providers) if _active_providers else select_execution_providers(),
+        "det_size": [FACE_DET_SIZE, FACE_DET_SIZE],
+        "det_threshold": FACE_DETECTION_THRESHOLD,
+        "min_face_size": FACE_MIN_SIZE,
+        "min_blur_variance": FACE_MIN_BLUR_VARIANCE,
+        "match_threshold": MATCH_THRESHOLD,
+        "match_margin": MATCH_MARGIN,
+        "max_embeddings_per_student": MAX_EMBEDDINGS_PER_STUDENT,
+        "duplicate_similarity_threshold": DUPLICATE_SIMILARITY_THRESHOLD,
+    }
+
+
+def ensure_8bit_bgr(img: Any) -> Optional[np.ndarray]:
+    """Ensures input is a C-contiguous uint8 3-channel BGR numpy array (H, W, 3)."""
     if img is None:
         return None
-
     if not isinstance(img, np.ndarray):
         img = np.array(img)
+    if img.size == 0:
+        return None
 
-    # If 4 channels (RGBA / BGRA), convert to 3 channels RGB
-    if img.ndim == 3 and img.shape[2] == 4:
-        img = cv2.cvtColor(img, cv2.COLOR_RGBA2RGB)
-    elif img.ndim == 2:
-        img = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    elif img.ndim == 3 and img.shape[2] == 4:
+        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
     elif img.ndim == 3 and img.shape[2] == 1:
-        img = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     elif img.ndim == 3 and img.shape[2] > 3:
         img = img[:, :, :3]
 
-    # Ensure dtype is uint8 (8-bit unsigned integer)
     if img.dtype != np.uint8:
         if img.dtype in (np.float32, np.float64):
-            if img.max() <= 1.0:
+            if float(img.max()) <= 1.0:
                 img = (img * 255.0).clip(0, 255).astype(np.uint8)
             else:
                 img = img.clip(0, 255).astype(np.uint8)
         else:
             img = img.astype(np.uint8)
 
-    # Strictly ensure C-contiguous memory layout
-    if not img.flags['C_CONTIGUOUS']:
+    if not img.flags["C_CONTIGUOUS"]:
         img = np.ascontiguousarray(img, dtype=np.uint8)
-
     return img
 
 
-def decode_image_with_exif(photo_bytes, max_dim=800):
+# Backward-compatible alias name for external callers that pass BGR/image arrays
+ensure_8bit_rgb = ensure_8bit_bgr
+
+
+def decode_image_with_exif(photo_bytes: bytes, max_dim: int = 1280) -> Optional[np.ndarray]:
     """
-    Decodes image bytes, auto-corrects mobile phone EXIF camera orientation,
-    and scales safely to max_dim=800 (prevents memory exhaustion while preserving facial landmarks).
-    Returns guaranteed 8-bit RGB C-contiguous numpy array with shape (H, W, 3).
+    Decodes image bytes, applies EXIF orientation correction, and converts to
+    C-contiguous 8-bit BGR numpy array suitable for InsightFace.
     """
     if not photo_bytes:
         return None
@@ -141,374 +250,726 @@ def decode_image_with_exif(photo_bytes, max_dim=800):
         pil_img = Image.open(io.BytesIO(photo_bytes))
         try:
             pil_img = ImageOps.exif_transpose(pil_img)
-        except Exception as e_rot:
-            print(f"[FACE-ERR] rotation extraction error: {repr(e_rot)}")
+        except Exception as exc:
+            logger.debug("EXIF transpose skipped: %s", exc)
 
-        if pil_img.mode != 'RGB':
-            pil_img = pil_img.convert('RGB')
+        if pil_img.mode != "RGB":
+            pil_img = pil_img.convert("RGB")
 
         w, h = pil_img.size
-        if max(w, h) > max_dim:
+        if max_dim and max(w, h) > max_dim:
             scale = max_dim / float(max(w, h))
-            new_w = max(1, int(w * scale))
-            new_h = max(1, int(h * scale))
-            pil_img = pil_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            pil_img = pil_img.resize(
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                Image.Resampling.LANCZOS,
+            )
 
-        arr = np.array(pil_img, dtype=np.uint8)
-        return ensure_8bit_rgb(arr)
-
-    except Exception as e:
-        print(f"[AI] PIL decode fallback: {e}")
+        rgb = np.array(pil_img, dtype=np.uint8)
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return ensure_8bit_bgr(bgr)
+    except Exception as exc:
+        logger.debug("PIL decode fallback to OpenCV: %s", exc)
         try:
             nparr = np.frombuffer(photo_bytes, np.uint8)
             bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
             if bgr is not None:
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                return ensure_8bit_rgb(rgb)
-        except Exception as e2:
-            print(f"[AI] OpenCV fallback error: {e2}")
-
+                h, w = bgr.shape[:2]
+                if max_dim and max(w, h) > max_dim:
+                    scale = max_dim / float(max(w, h))
+                    bgr = cv2.resize(
+                        bgr,
+                        (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                return ensure_8bit_bgr(bgr)
+        except Exception as exc2:
+            logger.warning("Failed to decode image bytes: %s", exc2)
     return None
 
 
-def _enhance_low_light_rgb(frame):
-    """
-    Boosts visibility in dim / night-time camera frames using adaptive gamma
-    lift and LAB-space CLAHE without distorting well-lit photos.
-    """
-    frame = ensure_8bit_rgb(frame)
-    if frame is None or frame.size == 0:
-        return frame
-    try:
-        lab = cv2.cvtColor(frame, cv2.COLOR_RGB2LAB)
-        l_ch, a_ch, b_ch = cv2.split(lab)
-        mean_l = float(np.mean(l_ch))
-        if mean_l < 115.0:
-            gamma = max(0.38, min(0.85, mean_l / 128.0))
-            lut = np.array([((i / 255.0) ** gamma) * 255.0 for i in range(256)], dtype=np.uint8)
-            l_ch = cv2.LUT(l_ch, lut)
-        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-        l_ch = clahe.apply(l_ch)
-        enhanced = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2RGB)
-        return ensure_8bit_rgb(enhanced)
-    except Exception:
-        return frame
+def l2_normalize(vec: Any) -> Optional[np.ndarray]:
+    """L2-normalizes a 1-D embedding vector; returns None if empty or non-finite."""
+    if vec is None:
+        return None
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    if arr.size == 0 or not np.all(np.isfinite(arr)):
+        return None
+    norm = float(np.linalg.norm(arr))
+    if norm <= 1e-8:
+        return None
+    return (arr / norm).astype(np.float32)
 
 
-def generate_image_encodings(img_rgb, fast_mode=False):
+def assess_face_quality(
+    img_bgr: np.ndarray,
+    face_obj: Any,
+    min_det_score: float = FACE_DETECTION_THRESHOLD,
+    min_size: int = FACE_MIN_SIZE,
+    min_blur_variance: float = FACE_MIN_BLUR_VARIANCE,
+    strict_blur: bool = True,
+) -> Tuple[bool, str, Dict[str, Any]]:
     """
-    ShiqiYu/libfacedetection (YuNet ONNX) Face Detection + dlib 128-D ResNet Embedding Extraction.
-    Strictly uses YuNet (cv2.FaceDetectorYN) with no dlib HOG or Haar Cascade fallbacks.
-    Returns list of (bbox_tuple, 128D_list) tuples.
+    Validates a detected InsightFace Face object using detection confidence,
+    bounding-box dimensions, crop illumination, and normalized 112x112 sharpness.
     """
-    img_rgb = ensure_8bit_rgb(img_rgb)
-    if img_rgb is None or img_rgb.size == 0 or img_rgb.shape[0] < 20 or img_rgb.shape[1] < 20:
+    h_img, w_img = img_bgr.shape[:2]
+    x1, y1, x2, y2 = [int(round(float(v))) for v in face_obj.bbox[:4]]
+    cx1 = max(0, min(w_img, x1))
+    cy1 = max(0, min(h_img, y1))
+    cx2 = max(cx1, min(w_img, x2))
+    cy2 = max(cy1, min(h_img, y2))
+    bw = cx2 - cx1
+    bh = cy2 - cy1
+    det_score = float(getattr(face_obj, "det_score", 0.0) or 0.0)
+
+    metrics: Dict[str, Any] = {
+        "bbox": (cx1, cy1, bw, bh),
+        "det_score": round(det_score, 4),
+        "face_width": bw,
+        "face_height": bh,
+        "blur_score": 0.0,
+        "luminance": 0.0,
+        "quality_score": 0.0,
+    }
+
+    if det_score < min_det_score:
+        return False, f"low_detection_confidence ({det_score:.3f} < {min_det_score:.2f})", metrics
+
+    if bw < min_size or bh < min_size:
+        return False, f"face_too_small ({bw}x{bh} < {min_size}px)", metrics
+
+    crop = img_bgr[cy1:cy2, cx1:cx2]
+    if crop.size == 0:
+        return False, "empty_face_crop", metrics
+
+    gray_112 = cv2.cvtColor(
+        cv2.resize(crop, (112, 112), interpolation=cv2.INTER_AREA),
+        cv2.COLOR_BGR2GRAY,
+    )
+    blur_var = float(cv2.Laplacian(gray_112, cv2.CV_64F).var())
+    luminance = float(np.mean(gray_112))
+    metrics["blur_score"] = round(blur_var, 2)
+    metrics["luminance"] = round(luminance, 2)
+
+    if luminance < FACE_MIN_LUMINANCE:
+        return False, f"too_dark (luminance={luminance:.1f})", metrics
+    if luminance > FACE_MAX_LUMINANCE:
+        return False, f"overexposed (luminance={luminance:.1f})", metrics
+    if strict_blur and blur_var < min_blur_variance:
+        return False, f"too_blurry (blur_var={blur_var:.1f} < {min_blur_variance:.1f})", metrics
+
+    emb = getattr(face_obj, "normed_embedding", None)
+    if emb is None:
+        emb = getattr(face_obj, "embedding", None)
+    normed = l2_normalize(emb)
+    if normed is None or normed.shape[0] != FACE_EMBEDDING_DIM:
+        return False, "invalid_embedding", metrics
+
+    # Composite quality score used for ranking diverse templates during enrollment
+    size_term = min(1.0, min(bw, bh) / 220.0)
+    blur_term = min(1.0, blur_var / 300.0)
+    quality_score = round(0.50 * det_score + 0.30 * size_term + 0.20 * blur_term, 4)
+    metrics["quality_score"] = quality_score
+    return True, "ok", metrics
+
+
+def _detect_upright_rotation_from_kps(faces: List[Any]) -> Optional[int]:
+    """
+    Checks 5-point landmarks (`kps`: left_eye, right_eye, nose, left_mouth, right_mouth)
+    to see if the dominant face in the frame is rotated ~90, ~180, or ~270 degrees.
+    Returns an OpenCV cv2.ROTATE_* constant to make the frame upright, or None if already upright.
+    """
+    best_face = None
+    best_area = -1.0
+    for f in faces:
+        kps = getattr(f, "kps", None)
+        if kps is None or len(kps) < 5:
+            continue
+        x1, y1, x2, y2 = f.bbox[:4]
+        area = float(max(0.0, x2 - x1) * max(0.0, y2 - y1))
+        if area > best_area:
+            best_area = area
+            best_face = f
+
+    if best_face is None:
+        return None
+
+    kps = best_face.kps
+    eye_mid = (kps[0] + kps[1]) * 0.5
+    mouth_mid = (kps[3] + kps[4]) * 0.5
+    dx = float(mouth_mid[0] - eye_mid[0])
+    dy = float(mouth_mid[1] - eye_mid[1])
+
+    # Within +/-45 degrees of upright: mouth is below eyes (dy > 0 and dy >= |dx|)
+    if dy > 0 and dy >= abs(dx):
+        return None
+    if dy < 0 and abs(dy) >= abs(dx):
+        return cv2.ROTATE_180
+    if dx < 0 and abs(dx) > abs(dy):
+        return cv2.ROTATE_90_COUNTERCLOCKWISE
+    if dx > 0 and abs(dx) > abs(dy):
+        return cv2.ROTATE_90_CLOCKWISE
+    return None
+
+
+def analyze_faces(
+    img_bgr: np.ndarray,
+    fast_mode: bool = False,
+    check_rotation: bool = True,
+    strict_quality: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Runs InsightFace (`buffalo_l`) detection + embedding extraction on an image.
+    Handles upright orientation, auto-corrects 90/180/270 rotated images via landmark
+    geometry, and falls back across rotations if no upright faces are detected.
+    """
+    frame = ensure_8bit_bgr(img_bgr)
+    if frame is None or frame.shape[0] < 20 or frame.shape[1] < 20:
         return []
 
-    h, w = img_rgb.shape[:2]
-    max_limit = 640 if fast_mode else 900
-    target_dim = 640.0 if fast_mode else 800.0
+    max_limit = 800 if fast_mode else 1280
+    h, w = frame.shape[:2]
     if max(h, w) > max_limit:
-        scale = target_dim / float(max(h, w))
-        img_rgb = cv2.resize(img_rgb, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
-        img_rgb = ensure_8bit_rgb(img_rgb)
+        scale = max_limit / float(max(h, w))
+        frame = cv2.resize(
+            frame,
+            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        frame = ensure_8bit_bgr(frame)
 
-    def _extract_from_frame(frame):
-        locations, _ = detect_yunet_locations(frame)
-        if not locations:
+    app = get_face_analysis()
+
+    def _run_on_frame(target_bgr: np.ndarray, allow_kps_reorient: bool = False) -> List[Dict[str, Any]]:
+        faces = app.get(target_bgr)
+        if not faces:
             return []
+        if allow_kps_reorient:
+            rot_code = _detect_upright_rotation_from_kps(faces)
+            if rot_code is not None:
+                reoriented = ensure_8bit_bgr(cv2.rotate(target_bgr, rot_code))
+                if reoriented is not None:
+                    re_faces = _run_on_frame(reoriented, allow_kps_reorient=False)
+                    if re_faces:
+                        logger.info("Re-oriented rotated image (%s) for accurate embedding extraction.", rot_code)
+                        return re_faces
+        parsed: List[Dict[str, Any]] = []
+        for f in faces:
+            ok, reason, metrics = assess_face_quality(
+                target_bgr,
+                f,
+                strict_blur=strict_quality,
+            )
+            if not ok:
+                logger.debug("Filtered face detection: %s", reason)
+                continue
+            raw_emb = getattr(f, "normed_embedding", None)
+            if raw_emb is None:
+                raw_emb = getattr(f, "embedding", None)
+            normed = l2_normalize(raw_emb)
+            if normed is None or normed.shape[0] != FACE_EMBEDDING_DIM:
+                continue
+            parsed.append(
+                {
+                    "bbox": metrics["bbox"],
+                    "embedding": normed.tolist(),
+                    "det_score": metrics["det_score"],
+                    "blur_score": metrics["blur_score"],
+                    "luminance": metrics["luminance"],
+                    "quality_score": metrics["quality_score"],
+                    "face_width": metrics["face_width"],
+                    "face_height": metrics["face_height"],
+                }
+            )
+        return parsed
 
-        enc_src = _enhance_low_light_rgb(frame) if float(np.mean(frame)) < 95.0 else frame
-        results = []
-        for loc in locations:
-            top, right, bottom, left = loc
-            bbox = (int(left), int(top), int(right - left), int(bottom - top))
-            enc = None
-            try:
-                encs = face_recognition.face_encodings(enc_src, known_face_locations=[loc])
-                if len(encs) == 0 and enc_src is frame:
-                    encs = face_recognition.face_encodings(_enhance_low_light_rgb(frame), known_face_locations=[loc])
-                if len(encs) > 0:
-                    enc = encs[0].astype(np.float32).tolist()
-            except Exception as e_enc:
-                import traceback
-                print(f"[FACE-ERR] face_encodings standard failed: {repr(e_enc)}")
-                traceback.print_exc()
-                try:
-                    encs = face_recognition.face_encodings(enc_src, known_face_locations=[loc], model="small")
-                    if len(encs) > 0:
-                        enc = encs[0].astype(np.float32).tolist()
-                except Exception as e_enc2:
-                    print(f"[FACE-ERR] face_encodings small failed: {repr(e_enc2)}")
-
-            if not enc:
-                try:
-                    crop = crop_and_preprocess_face(enc_src, bbox)
-                    if crop is not None:
-                        enc = generate_embedding(crop)
-                except Exception as e_crop:
-                    import traceback
-                    print(f"[FACE-ERR] crop embedding fallback failed: {repr(e_crop)}")
-                    traceback.print_exc()
-
-            if enc and len(enc) == 128:
-                results.append((bbox, enc))
-
+    results = _run_on_frame(frame, allow_kps_reorient=check_rotation)
+    if results or not check_rotation:
         return results
 
-    # 1. Try upright orientation with ShiqiYu/libfacedetection YuNet
-    results = _extract_from_frame(img_rgb)
-    if len(results) > 0:
-        return results
-
-    # 2. Check rotated orientations with YuNet only (in case mobile EXIF orientation was stripped)
     for rot in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
-        try:
-            rotated = cv2.rotate(img_rgb, rot)
-            rotated = ensure_8bit_rgb(rotated)
-            rot_results = _extract_from_frame(rotated)
-            if len(rot_results) > 0:
-                print(f"[AI] YuNet detected {len(rot_results)} face(s) after rotation correction!")
-                return rot_results
-        except Exception as e_rot:
-            print(f"[FACE-ERR] rotation extraction error: {repr(e_rot)}")
+        rotated = ensure_8bit_bgr(cv2.rotate(frame, rot))
+        if rotated is None:
+            continue
+        rot_results = _run_on_frame(rotated, allow_kps_reorient=False)
+        if rot_results:
+            logger.info("InsightFace detected %d face(s) after rotation correction.", len(rot_results))
+            return rot_results
 
     return []
 
 
-def detect_all_faces(img_rgb):
+def generate_image_encodings(img_bgr: np.ndarray, fast_mode: bool = False) -> List[Tuple[Tuple[int, int, int, int], List[float]]]:
     """
-    Face Detector strictly using ShiqiYu/libfacedetection (YuNet ONNX via cv2.FaceDetectorYN)
-    with no dlib HOG or Haar Cascade fallbacks.
-    Returns list of (x, y, w, h) bounding box tuples.
+    Detects faces and extracts normalized 512-D InsightFace embeddings.
+    Returns list of `((x, y, w, h), embedding_512_list)` tuples.
     """
-    img_rgb = ensure_8bit_rgb(img_rgb)
-    if img_rgb is None or img_rgb.size == 0 or img_rgb.shape[0] < 20 or img_rgb.shape[1] < 20:
+    analyzed = analyze_faces(img_bgr, fast_mode=fast_mode, check_rotation=True, strict_quality=False)
+    return [(item["bbox"], item["embedding"]) for item in analyzed]
+
+
+def detect_all_faces(img_bgr: np.ndarray) -> List[Tuple[int, int, int, int]]:
+    """
+    Detects faces using InsightFace SCRFD (`det_10g.onnx`).
+    Returns list of `(x, y, w, h)` integer bounding boxes.
+    """
+    frame = ensure_8bit_bgr(img_bgr)
+    if frame is None or frame.shape[0] < 20 or frame.shape[1] < 20:
         return []
+    app = get_face_analysis()
+    faces = app.get(frame)
+    bboxes: List[Tuple[int, int, int, int]] = []
+    fh, fw = frame.shape[:2]
+    for f in faces or []:
+        if float(getattr(f, "det_score", 0.0) or 0.0) < FACE_DETECTION_THRESHOLD:
+            continue
+        x1, y1, x2, y2 = [int(round(float(v))) for v in f.bbox[:4]]
+        left = max(0, x1)
+        top = max(0, y1)
+        right = min(fw, x2)
+        bottom = min(fh, y2)
+        bw = right - left
+        bh = bottom - top
+        if bw >= FACE_MIN_SIZE and bh >= FACE_MIN_SIZE:
+            bboxes.append((left, top, bw, bh))
+    return bboxes
 
-    try:
-        _, bboxes = detect_yunet_locations(img_rgb)
-        return bboxes
-    except Exception as e:
-        print(f"[AI] detect_all_faces YuNet error: {e}")
-        return []
 
-
-def crop_and_preprocess_face(img_rgb, bbox):
-    """
-    Crops face region with 15% outer padding expansion, ensuring bounds and C-contiguous layout.
-    """
-    img_rgb = ensure_8bit_rgb(img_rgb)
-    if img_rgb is None or img_rgb.size == 0:
+def crop_and_preprocess_face(img_bgr: np.ndarray, bbox: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
+    """Crops face region with 25% outer padding so SCRFD landmarks stay cleanly inside the crop."""
+    frame = ensure_8bit_bgr(img_bgr)
+    if frame is None:
         return None
-
-    img_h, img_w = img_rgb.shape[:2]
+    img_h, img_w = frame.shape[:2]
     x, y, w, h = bbox
-
-    pad_w = int(w * 0.15)
-    pad_h = int(h * 0.15)
-
+    pad_w = int(w * 0.25)
+    pad_h = int(h * 0.25)
     left = max(0, min(img_w - 1, x - pad_w))
     top = max(0, min(img_h - 1, y - pad_h))
     right = max(left + 10, min(img_w, x + w + pad_w))
     bottom = max(top + 10, min(img_h, y + h + pad_h))
-
-    crop = img_rgb[top:bottom, left:right]
+    crop = frame[top:bottom, left:right]
     if crop.size == 0 or crop.shape[0] < 10 or crop.shape[1] < 10:
         return None
+    return ensure_8bit_bgr(crop)
 
-    return ensure_8bit_rgb(crop)
 
-
-def generate_embedding(face_rgb):
+def generate_embedding(face_bgr: np.ndarray) -> List[float]:
     """
-    Runs dlib face_recognition 128-D model inference on face image.
-    Returns 128-D numpy float array as python list.
+    Extracts a normalized 512-D InsightFace embedding from a face crop or image.
+    Pads tight crops if needed so SCRFD can locate facial landmarks reliably.
     """
-    if face_rgb is None:
-        return []
-    face_rgb = ensure_8bit_rgb(face_rgb)
-    if face_rgb is None or face_rgb.shape[0] < 20 or face_rgb.shape[1] < 20:
+    frame = ensure_8bit_bgr(face_bgr)
+    if frame is None or frame.shape[0] < 20 or frame.shape[1] < 20:
         return []
 
-    try:
-        # Upscale smaller face crops to at least 160x160 for dlib 68-point landmark reliability
-        h, w = face_rgb.shape[:2]
-        if h < 160 or w < 160:
-            scale = max(160.0 / float(h), 160.0 / float(w))
-            face_rgb = cv2.resize(face_rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
-            face_rgb = ensure_8bit_rgb(face_rgb)
+    analyzed = analyze_faces(frame, fast_mode=True, check_rotation=False, strict_quality=False)
+    if not analyzed:
+        # Tight face crop may need outer border padding for SCRFD anchor detection
+        h, w = frame.shape[:2]
+        pad_y, pad_x = max(24, int(h * 0.35)), max(24, int(w * 0.35))
+        padded = cv2.copyMakeBorder(frame, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_REFLECT_101)
+        analyzed = analyze_faces(padded, fast_mode=True, check_rotation=False, strict_quality=False)
 
-        locs, _ = detect_yunet_locations(face_rgb)
-        known_locs = locs if locs else [(0, face_rgb.shape[1], face_rgb.shape[0], 0)]
-        try:
-            encodings = face_recognition.face_encodings(face_rgb, known_face_locations=known_locs)
-        except Exception as e_enc1:
-            print(f"[FACE-ERR] face_encodings failed in generate_embedding: {repr(e_enc1)}")
-            try:
-                encodings = face_recognition.face_encodings(face_rgb, known_face_locations=known_locs, model="small")
-            except Exception as e_enc2:
-                print(f"[FACE-ERR] face_encodings small failed in generate_embedding: {repr(e_enc2)}")
-                encodings = []
-        if len(encodings) > 0:
-            return encodings[0].astype(np.float32).tolist()
-    except Exception as e:
-        import traceback
-        print(f"[FACE-ERR] generate_embedding error: {repr(e)}")
-        traceback.print_exc()
-
-    return []
+    if not analyzed:
+        return []
+    best = max(analyzed, key=lambda item: item["face_width"] * item["face_height"])
+    return best["embedding"]
 
 
-def euclidean_distance(emb1, emb2):
+def _parse_embedding_bank(raw_emb: Any) -> List[np.ndarray]:
     """
-    Calculates L2 Euclidean distance between two 128-D face_recognition encodings.
-    Handles JSON string, float array, or nested multi-vector array safely.
+    Parses stored embedding JSON/list into valid 512-D L2-normalized numpy vectors.
+    Automatically rejects legacy 128-D dlib vectors or malformed arrays.
     """
-    import json
-    if isinstance(emb1, str):
+    if not raw_emb:
+        return []
+    if isinstance(raw_emb, str):
         try:
-            emb1 = json.loads(emb1)
-        except Exception as e_rot:
-            print(f"[FACE-ERR] rotation extraction error: {repr(e_rot)}")
-    if isinstance(emb2, str):
-        try:
-            emb2 = json.loads(emb2)
-        except Exception as e_rot:
-            print(f"[FACE-ERR] rotation extraction error: {repr(e_rot)}")
+            raw_emb = json.loads(raw_emb)
+        except Exception:
+            return []
 
-    a = np.array(emb1, dtype=np.float32).reshape(-1)
-    b = np.array(emb2, dtype=np.float32).reshape(-1)
+    vectors: List[np.ndarray] = []
+    if isinstance(raw_emb, list) and len(raw_emb) > 0:
+        if isinstance(raw_emb[0], list):
+            for item in raw_emb:
+                vec = l2_normalize(item)
+                if vec is not None and vec.shape[0] == FACE_EMBEDDING_DIM:
+                    vectors.append(vec)
+        elif isinstance(raw_emb[0], (int, float)):
+            vec = l2_normalize(raw_emb)
+            if vec is not None and vec.shape[0] == FACE_EMBEDDING_DIM:
+                vectors.append(vec)
+    elif isinstance(raw_emb, np.ndarray):
+        if raw_emb.ndim == 2 and raw_emb.shape[1] == FACE_EMBEDDING_DIM:
+            for row in raw_emb:
+                vec = l2_normalize(row)
+                if vec is not None:
+                    vectors.append(vec)
+        else:
+            vec = l2_normalize(raw_emb)
+            if vec is not None and vec.shape[0] == FACE_EMBEDDING_DIM:
+                vectors.append(vec)
+    return vectors
 
-    if a.size == 0 or b.size == 0:
+
+def cosine_similarity(emb1: Any, emb2: Any) -> float:
+    """
+    Computes cosine similarity in [-1.0, 1.0] between two 512-D embeddings.
+    If emb2 is a multi-template bank, returns the maximum similarity across templates.
+    Returns -1.0 if either input is empty or incompatible dimension (e.g. legacy 128-D).
+    """
+    q = l2_normalize(emb1 if not isinstance(emb1, str) else json.loads(emb1))
+    if q is None or q.shape[0] != FACE_EMBEDDING_DIM:
+        return -1.0
+    bank = _parse_embedding_bank(emb2)
+    if not bank:
+        return -1.0
+    mat = np.vstack(bank)
+    sims = mat @ q
+    return float(np.max(sims))
+
+
+def cosine_distance(emb1: Any, emb2: Any) -> float:
+    """Returns cosine distance (1 - cosine_similarity); 999.0 for invalid/incompatible vectors."""
+    sim = cosine_similarity(emb1, emb2)
+    if sim < -0.999 and not _parse_embedding_bank(emb2):
         return 999.0
-
-    if a.shape[0] == 128 and b.shape[0] == 128:
-        return float(np.linalg.norm(a - b))
-
-    # If b is a matrix of multiple vectors (N*128), calculate min distance against each 128-D angle
-    if a.shape[0] == 128 and b.shape[0] % 128 == 0 and b.shape[0] > 128:
-        vectors = b.reshape(-1, 128)
-        dists = [float(np.linalg.norm(a - v)) for v in vectors]
-        return min(dists) if dists else 999.0
-
-    # Fallback to general norm
-    min_len = min(a.shape[0], b.shape[0])
-    if min_len >= 128:
-        return float(np.linalg.norm(a[:128] - b[:128]))
-
-    return 999.0
+    return round(float(1.0 - sim), 4)
 
 
-def match_face_to_students(query_embedding, class_students, threshold=MATCH_THRESHOLD):
+def select_diverse_embeddings(
+    candidates: List[Dict[str, Any]],
+    max_count: int = MAX_EMBEDDINGS_PER_STUDENT,
+    dup_threshold: float = DUPLICATE_SIMILARITY_THRESHOLD,
+) -> List[Dict[str, Any]]:
     """
-    Compares query_embedding against enrolled class students using face_recognition distance.
-    Returns (best_student_user, best_distance, confidence_score, closest_student_user, candidate_scores)
+    Selects up to `max_count` high-quality, diverse face templates from candidate records.
+    Filters out near-identical duplicates (`cosine_similarity >= dup_threshold`) while
+    preserving pose/expression/lighting diversity via farthest-point + quality selection.
     """
-    if not query_embedding:
-        return None, 999.0, 0.0, None, []
-
-    best_student = None
-    best_distance = float('inf')
-    candidate_scores = []
-
-    for student in class_students:
-        emb = student.face_embedding
-        st_name = f"{student.first_name} {student.last_name}".strip() or student.username
-        if not emb:
-            candidate_scores.append({
-                'student_id': student.id,
-                'username': student.username,
-                'name': st_name,
-                'distance': 999.0,
-                'has_embedding': False
-            })
+    valid: List[Tuple[np.ndarray, Dict[str, Any]]] = []
+    for c in candidates:
+        vec = l2_normalize(c.get("embedding"))
+        if vec is None or vec.shape[0] != FACE_EMBEDDING_DIM:
             continue
+        valid.append((vec, c))
 
-        try:
-            # Handle JSON string representation safely
-            if isinstance(emb, str):
-                import json
-                try:
-                    emb = json.loads(emb)
-                except Exception:
-                    pass
+    if not valid:
+        return []
 
-            # Multi-angle biometric bank support: if emb is a list of embeddings [[...], [...]]
-            if isinstance(emb, list) and len(emb) > 0 and isinstance(emb[0], list):
-                dist = min(euclidean_distance(query_embedding, single_emb) for single_emb in emb if single_emb)
-            else:
-                dist = euclidean_distance(query_embedding, emb)
+    # Sort highest quality first so anchor template is always the crispest face
+    valid.sort(key=lambda pair: float(pair[1].get("quality_score", 0.0)), reverse=True)
 
-            dist_rounded = round(float(dist), 4)
-            candidate_scores.append({
-                'student_id': student.id,
-                'username': student.username,
-                'name': st_name,
-                'distance': dist_rounded,
-                'has_embedding': True
-            })
+    selected: List[Tuple[np.ndarray, Dict[str, Any]]] = []
+    remaining: List[Tuple[np.ndarray, Dict[str, Any]]] = []
 
-            if dist < best_distance:
-                best_distance = dist
-                best_student = student
-        except Exception as e:
-            print(f"[AI] Distance error for {student.username}: {e}")
+    for vec, meta in valid:
+        is_dup = False
+        for sel_vec, _ in selected:
+            if float(np.dot(vec, sel_vec)) >= dup_threshold:
+                is_dup = True
+                break
+        if not is_dup:
+            remaining.append((vec, meta))
+            if len(selected) == 0:
+                selected.append((vec, meta))
 
-    candidate_scores.sort(key=lambda c: c['distance'])
+    # Remove the initial anchor from remaining
+    if remaining:
+        remaining = remaining[1:]
 
-    # 1. Direct threshold match
-    is_match = False
-    if best_student and best_distance < threshold:
-        is_match = True
-    elif best_student and best_distance <= 0.88:
-        # 2. Lowe's nearest-neighbor ratio test: if best candidate is significantly closer than second-best candidate
-        second_best = candidate_scores[1]['distance'] if len(candidate_scores) > 1 else 999.0
-        if second_best >= 0.95 or (best_distance / max(0.01, second_best)) < 0.88:
-            is_match = True
-            print(f"[AI RATIO MATCH] {best_student.username} matched via ratio test: {best_distance:.4f} vs 2nd best {second_best:.4f}")
+    # Greedily pick diverse templates that balance novelty (low max similarity to selected) & quality
+    while remaining and len(selected) < max_count:
+        sel_mat = np.vstack([s[0] for s in selected])
+        best_idx = 0
+        best_score = -999.0
+        for idx, (vec, meta) in enumerate(remaining):
+            max_sim = float(np.max(sel_mat @ vec))
+            if max_sim >= dup_threshold:
+                continue
+            diversity = 1.0 - max_sim
+            q_score = float(meta.get("quality_score", 0.5))
+            combined = 0.65 * diversity + 0.35 * q_score
+            if combined > best_score:
+                best_score = combined
+                best_idx = idx
 
-    if is_match:
-        confidence = round(float(max(0.65, 1.0 - (best_distance / 1.0))), 4)
-        print(f"[AI MATCH] Recognized: {best_student.username} (dist: {best_distance:.4f}, conf: {confidence:.2f})")
-        # Auto-calibrate: add query embedding to student's multi-angle biometric bank
-        try:
-            curr_emb = best_student.face_embedding or []
-            if isinstance(curr_emb, list) and (len(curr_emb) == 0 or isinstance(curr_emb[0], list)):
-                if len(curr_emb) < 10:
-                    curr_emb.append(query_embedding)
-                    best_student.face_embedding = curr_emb
-                    best_student.save(update_fields=['face_embedding'])
-            elif isinstance(curr_emb, list) and len(curr_emb) == 128:
-                best_student.face_embedding = [curr_emb, query_embedding]
-                best_student.save(update_fields=['face_embedding'])
-        except Exception as e_cal:
-            print(f"[AI Calibration note]: {e_cal}")
+        chosen_vec, chosen_meta = remaining.pop(best_idx)
+        max_sim_to_sel = float(np.max(sel_mat @ chosen_vec))
+        if max_sim_to_sel < dup_threshold:
+            selected.append((chosen_vec, chosen_meta))
 
-        return best_student, round(best_distance, 4), max(0.0, confidence), best_student, candidate_scores
-
-    closest_dist = round(best_distance, 4) if best_distance != float('inf') else 999.0
-    print(f"[AI UNMATCHED] Closest face was {best_student.username if best_student else 'None'} at dist {closest_dist:.4f} (threshold: {threshold})")
-    return None, closest_dist, 0.0, best_student, candidate_scores
+    return [dict(meta, embedding=vec.tolist()) for vec, meta in selected]
 
 
-def process_classroom_photos(photo_bytes_list, class_students, threshold=MATCH_THRESHOLD, progress_callback=None):
+def _build_student_records_for_matching(
+    class_students: Optional[Sequence[Any]] = None,
+    class_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
     """
-    Processes multiple classroom photos using face_recognition library:
-    1. Detects faces in every photo.
-    2. Generates 128-D dlib vector embedding per face.
-    3. Matches against class students.
-    4. Deduplicates present students.
-    5. Returns draft attendance results.
+    Resolves student candidate records and their 512-D template banks.
+    Uses `LocalFaceRegistry` by default for offline speed, and incorporates
+    explicit 512-D embeddings on Django `CustomUser` objects when supplied.
+    """
+    from .face_registry import get_local_registry
+
+    registry = get_local_registry()
+    if class_students is None:
+        reg_students, _, _ = registry.get_students_for_matching(class_id=class_id)
+        return [
+            {
+                "obj": s,
+                "id": s["id"],
+                "username": s["username"],
+                "name": s["name"],
+                "roll_number": s.get("roll_number"),
+                "profile_picture": s.get("profile_picture"),
+                "vectors": s["embeddings"],
+            }
+            for s in reg_students
+        ]
+
+    student_ids = [int(s.id) for s in class_students if getattr(s, "id", None) is not None]
+    reg_students, _, _ = registry.get_students_for_matching(student_ids=student_ids) if student_ids else ([], None, [])
+    reg_by_id = {s["id"]: s for s in reg_students}
+
+    records: List[Dict[str, Any]] = []
+    for stu in class_students:
+        vectors = _parse_embedding_bank(getattr(stu, "face_embedding", None))
+        if not vectors and getattr(stu, "id", None) in reg_by_id:
+            vectors = reg_by_id[stu.id]["embeddings"]
+        st_name = f"{getattr(stu, 'first_name', '')} {getattr(stu, 'last_name', '')}".strip() or getattr(
+            stu, "username", str(getattr(stu, "id", ""))
+        )
+        records.append(
+            {
+                "obj": stu,
+                "id": stu.id,
+                "username": stu.username,
+                "name": st_name,
+                "roll_number": getattr(stu, "roll_number", None),
+                "profile_picture": getattr(stu, "profile_picture", None),
+                "vectors": vectors,
+            }
+        )
+    return records
+
+
+def match_face_to_students_detailed(
+    query_embedding: Any,
+    class_students: Optional[Sequence[Any]] = None,
+    class_id: Optional[int] = None,
+    threshold: Optional[float] = None,
+    margin: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Matches a query 512-D face embedding against enrolled students using vectorized
+    cosine similarity, acceptance threshold, and nearest-neighbour margin rejection.
+
+    Returns dict with:
+      status: 'MATCHED' | 'UNKNOWN' | 'AMBIGUOUS'
+      matched_student: CustomUser or student dict when MATCHED, else None
+      closest_student: top-1 candidate (even if rejected), or None
+      similarity: float in [-1, 1]
+      distance: cosine distance (1 - similarity), or 999.0 if no candidates
+      confidence: float in [0, 1] (0.0 when not matched)
+      margin: top1_similarity - top2_similarity (when >= 2 candidates)
+      candidate_scores: sorted list of per-student diagnostics
+    """
+    eff_threshold = MATCH_THRESHOLD if threshold is None else float(threshold)
+    eff_margin = MATCH_MARGIN if margin is None else float(margin)
+
+    q = l2_normalize(query_embedding)
+    if q is None or q.shape[0] != FACE_EMBEDDING_DIM:
+        return {
+            "status": "UNKNOWN",
+            "matched_student": None,
+            "closest_student": None,
+            "similarity": -1.0,
+            "distance": 999.0,
+            "confidence": 0.0,
+            "margin": 0.0,
+            "candidate_scores": [],
+        }
+
+    records = _build_student_records_for_matching(class_students=class_students, class_id=class_id)
+    all_vecs: List[np.ndarray] = []
+    vec_owner_idx: List[int] = []
+    for idx, rec in enumerate(records):
+        for v in rec["vectors"]:
+            all_vecs.append(v)
+            vec_owner_idx.append(idx)
+
+    best_sim_by_idx: Dict[int, float] = {}
+    if all_vecs:
+        mat = np.vstack(all_vecs).astype(np.float32)
+        sims = mat @ q
+        for pos, owner_idx in enumerate(vec_owner_idx):
+            val = float(sims[pos])
+            if owner_idx not in best_sim_by_idx or val > best_sim_by_idx[owner_idx]:
+                best_sim_by_idx[owner_idx] = val
+
+    candidate_scores: List[Dict[str, Any]] = []
+    scored_records: List[Tuple[float, Dict[str, Any]]] = []
+    for idx, rec in enumerate(records):
+        if idx in best_sim_by_idx:
+            sim = best_sim_by_idx[idx]
+            dist = round(float(1.0 - sim), 4)
+            candidate_scores.append(
+                {
+                    "student_id": rec["id"],
+                    "username": rec["username"],
+                    "name": rec["name"],
+                    "similarity": round(sim, 4),
+                    "distance": dist,
+                    "has_embedding": True,
+                }
+            )
+            scored_records.append((sim, rec))
+        else:
+            candidate_scores.append(
+                {
+                    "student_id": rec["id"],
+                    "username": rec["username"],
+                    "name": rec["name"],
+                    "similarity": -1.0,
+                    "distance": 999.0,
+                    "has_embedding": False,
+                }
+            )
+
+    candidate_scores.sort(key=lambda c: (-c["similarity"], c["distance"]))
+    scored_records.sort(key=lambda pair: pair[0], reverse=True)
+
+    if not scored_records:
+        return {
+            "status": "UNKNOWN",
+            "matched_student": None,
+            "closest_student": None,
+            "similarity": -1.0,
+            "distance": 999.0,
+            "confidence": 0.0,
+            "margin": 0.0,
+            "candidate_scores": candidate_scores,
+        }
+
+    top1_sim, top1_rec = scored_records[0]
+    top2_sim = scored_records[1][0] if len(scored_records) >= 2 else None
+    actual_margin = float(top1_sim - top2_sim) if top2_sim is not None else 1.0
+    top1_dist = round(float(1.0 - top1_sim), 4)
+
+    if top1_sim < eff_threshold:
+        status_label = "UNKNOWN"
+        matched_obj = None
+        confidence = 0.0
+    elif top2_sim is not None and actual_margin < eff_margin:
+        status_label = "AMBIGUOUS"
+        matched_obj = None
+        confidence = 0.0
+    else:
+        status_label = "MATCHED"
+        matched_obj = top1_rec["obj"]
+        confidence = round(float(max(0.0, min(1.0, top1_sim))), 4)
+
+    return {
+        "status": status_label,
+        "matched_student": matched_obj,
+        "closest_student": top1_rec["obj"],
+        "similarity": round(float(top1_sim), 4),
+        "distance": top1_dist,
+        "confidence": confidence,
+        "margin": round(actual_margin, 4),
+        "candidate_scores": candidate_scores,
+    }
+
+
+def match_face_to_students(
+    query_embedding: Any,
+    class_students: Optional[Sequence[Any]] = None,
+    threshold: Optional[float] = None,
+    margin: Optional[float] = None,
+    class_id: Optional[int] = None,
+) -> Tuple[Any, float, float, Any, List[Dict[str, Any]]]:
+    """
+    Backward-compatible wrapper returning:
+    `(matched_student, distance, confidence, closest_student, candidate_scores)`.
+    """
+    res = match_face_to_students_detailed(
+        query_embedding=query_embedding,
+        class_students=class_students,
+        class_id=class_id,
+        threshold=threshold,
+        margin=margin,
+    )
+    return (
+        res["matched_student"],
+        res["distance"],
+        res["confidence"],
+        res["closest_student"],
+        res["candidate_scores"],
+    )
+
+
+def _extract_student_info(st: Any) -> Dict[str, Any]:
+    if isinstance(st, dict):
+        return {
+            "id": st["id"],
+            "username": st["username"],
+            "name": st.get("name") or st["username"],
+            "roll_number": st.get("roll_number"),
+            "has_registered_face": bool(st.get("embeddings")),
+            "profile_picture": st.get("profile_picture") or None,
+        }
+
+    name = f"{st.first_name} {st.last_name}".strip() or st.username
+    pic_url = None
+    try:
+        if st.profile_picture and hasattr(st.profile_picture, "url"):
+            pic_url = st.profile_picture.url
+            if pic_url and not pic_url.startswith("/") and not pic_url.startswith("http"):
+                pic_url = "/" + pic_url
+    except Exception:
+        pic_url = None
+    has_512 = len(_parse_embedding_bank(getattr(st, "face_embedding", None))) > 0
+    return {
+        "id": st.id,
+        "username": st.username,
+        "name": name,
+        "roll_number": st.roll_number,
+        "has_registered_face": has_512,
+        "profile_picture": pic_url,
+    }
+
+
+def process_classroom_photos(
+    photo_bytes_list: List[bytes],
+    class_students: Optional[Sequence[Any]] = None,
+    threshold: Optional[float] = None,
+    margin: Optional[float] = None,
+    class_id: Optional[int] = None,
+    progress_callback: Optional[Callable[[int, int, int], None]] = None,
+) -> Dict[str, Any]:
+    """
+    Processes multiple classroom photos using InsightFace (`buffalo_l`):
+    1. Decodes each photo with EXIF orientation correction.
+    2. Detects faces and extracts L2-normalized 512-D embeddings.
+    3. Matches against class-scoped students using cosine similarity + margin test.
+    4. Explicitly labels UNKNOWN and AMBIGUOUS detections.
+    5. Deduplicates present students and returns draft attendance results.
     """
     present_student_ids = set()
-    match_details = []
+    match_details: List[Dict[str, Any]] = []
     total_faces_detected = 0
     unmatched_faces_count = 0
+    ambiguous_faces_count = 0
+
+    roster_records = _build_student_records_for_matching(class_students=class_students, class_id=class_id)
+    roster_objects = [r["obj"] for r in roster_records]
 
     for idx, photo_bytes in enumerate(photo_bytes_list):
         img = decode_image_with_exif(photo_bytes)
-
         if img is None:
             if progress_callback:
                 try:
@@ -517,94 +978,104 @@ def process_classroom_photos(photo_bytes_list, class_students, threshold=MATCH_T
                     pass
             continue
 
-        face_data = generate_image_encodings(img)
-
-        # Fallback if primary extraction found 0 faces
-        if len(face_data) == 0:
-            bboxes = detect_all_faces(img)
-            for bbox in bboxes:
-                crop = crop_and_preprocess_face(img, bbox)
-                if crop is not None:
-                    emb = generate_embedding(crop)
-                    if emb:
-                        face_data.append((bbox, emb))
-
-        # Update total faces detected AFTER all extraction stages
-        total_faces_detected += len(face_data)
+        analyzed_faces = analyze_faces(img, fast_mode=False, check_rotation=True, strict_quality=False)
+        total_faces_detected += len(analyzed_faces)
 
         if progress_callback:
             try:
-                progress_callback(idx + 1, len(photo_bytes_list), len(face_data))
+                progress_callback(idx + 1, len(photo_bytes_list), len(analyzed_faces))
             except Exception:
                 pass
 
-        for bbox, embedding in face_data:
-            matched_student, dist, conf, closest_st, candidate_scores = match_face_to_students(embedding, class_students, threshold=threshold)
+        for face_info in analyzed_faces:
+            embedding = face_info["embedding"]
+            res = match_face_to_students_detailed(
+                embedding,
+                class_students=class_students,
+                class_id=class_id,
+                threshold=threshold,
+                margin=margin,
+            )
 
-            if matched_student:
-                present_student_ids.add(matched_student.id)
-                match_details.append({
-                    'photo_index': idx + 1,
-                    'student_id': matched_student.id,
-                    'student_name': f"{matched_student.first_name} {matched_student.last_name}".strip() or matched_student.username,
-                    'roll_number': matched_student.roll_number,
-                    'distance': dist,
-                    'confidence': conf,
-                    'candidate_scores': candidate_scores,
-                    'embedding': embedding
-                })
+            matched_student = res["matched_student"]
+            closest_st = res["closest_student"]
+
+            if res["status"] == "MATCHED" and matched_student is not None:
+                st_id = matched_student["id"] if isinstance(matched_student, dict) else matched_student.id
+                st_name = (
+                    matched_student.get("name") or matched_student.get("username")
+                    if isinstance(matched_student, dict)
+                    else (f"{matched_student.first_name} {matched_student.last_name}".strip() or matched_student.username)
+                )
+                st_roll = matched_student.get("roll_number") if isinstance(matched_student, dict) else matched_student.roll_number
+                present_student_ids.add(st_id)
+                match_details.append(
+                    {
+                        "photo_index": idx + 1,
+                        "status": "MATCHED",
+                        "student_id": st_id,
+                        "student_name": st_name,
+                        "roll_number": st_roll,
+                        "similarity": res["similarity"],
+                        "distance": res["distance"],
+                        "confidence": res["confidence"],
+                        "margin": res["margin"],
+                        "det_score": face_info["det_score"],
+                        "candidate_scores": res["candidate_scores"],
+                        "embedding": embedding,
+                    }
+                )
             else:
                 unmatched_faces_count += 1
-                closest_name = f"{closest_st.first_name} {closest_st.last_name}".strip() if closest_st else "None"
-                closest_id = closest_st.id if closest_st else None
-                match_details.append({
-                    'photo_index': idx + 1,
-                    'student_id': None,
-                    'student_name': "Unmatched Face",
-                    'roll_number': None,
-                    'distance': dist,
-                    'closest_candidate': closest_name,
-                    'closest_candidate_id': closest_id,
-                    'confidence': 0.0,
-                    'candidate_scores': candidate_scores,
-                    'embedding': embedding
-                })
+                if res["status"] == "AMBIGUOUS":
+                    ambiguous_faces_count += 1
+                if closest_st is not None:
+                    closest_name = (
+                        closest_st.get("name") or closest_st.get("username")
+                        if isinstance(closest_st, dict)
+                        else (f"{closest_st.first_name} {closest_st.last_name}".strip() or closest_st.username)
+                    )
+                    closest_id = closest_st["id"] if isinstance(closest_st, dict) else closest_st.id
+                else:
+                    closest_name = "None"
+                    closest_id = None
 
-    # Class-scoped student breakdown
+                match_details.append(
+                    {
+                        "photo_index": idx + 1,
+                        "status": res["status"],
+                        "student_id": None,
+                        "student_name": "Ambiguous Face" if res["status"] == "AMBIGUOUS" else "Unknown Face",
+                        "roll_number": None,
+                        "similarity": res["similarity"],
+                        "distance": res["distance"],
+                        "closest_candidate": closest_name,
+                        "closest_candidate_id": closest_id,
+                        "confidence": 0.0,
+                        "margin": res["margin"],
+                        "det_score": face_info["det_score"],
+                        "candidate_scores": res["candidate_scores"],
+                        "embedding": embedding,
+                    }
+                )
+
     present_students = []
     absent_students = []
-
-    for st in class_students:
-        name = f"{st.first_name} {st.last_name}".strip() or st.username
-        pic_url = None
-        try:
-            if st.profile_picture and hasattr(st.profile_picture, 'url'):
-                pic_url = st.profile_picture.url
-                if not pic_url.startswith('/') and not pic_url.startswith('http'):
-                    pic_url = '/' + pic_url
-        except Exception:
-            pic_url = None
-
-        st_info = {
-            'id': st.id,
-            'username': st.username,
-            'name': name,
-            'roll_number': st.roll_number,
-            'has_registered_face': bool(st.face_embedding),
-            'profile_picture': pic_url
-        }
-        if st.id in present_student_ids:
+    for st in roster_objects:
+        st_info = _extract_student_info(st)
+        if st_info["id"] in present_student_ids:
             present_students.append(st_info)
         else:
             absent_students.append(st_info)
 
     return {
-        'total_photos_processed': len(photo_bytes_list),
-        'total_faces_detected': total_faces_detected,
-        'unmatched_faces_count': unmatched_faces_count,
-        'present_count': len(present_students),
-        'absent_count': len(absent_students),
-        'present_students': present_students,
-        'absent_students': absent_students,
-        'match_details': match_details
+        "total_photos_processed": len(photo_bytes_list),
+        "total_faces_detected": total_faces_detected,
+        "unmatched_faces_count": unmatched_faces_count,
+        "ambiguous_faces_count": ambiguous_faces_count,
+        "present_count": len(present_students),
+        "absent_count": len(absent_students),
+        "present_students": present_students,
+        "absent_students": absent_students,
+        "match_details": match_details,
     }

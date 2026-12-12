@@ -38,7 +38,7 @@ class CustomUserCreationForm(UserCreationForm):
     face_photos = MultipleFileField(
         required=False,
         label="Multi-Angle Face Photos (1-5 photos)",
-        help_text="Optional: Upload 1 to 5 photos from different angles (front, left, right). AI will compute the optimal 128-D centroid vector."
+        help_text="Optional: Upload 1 to 5 photos from different angles (front, left, right). InsightFace (buffalo_l) will extract 512-D embeddings."
     )
 
     class Meta(UserCreationForm.Meta):
@@ -53,7 +53,7 @@ class CustomUserChangeForm(UserChangeForm):
     face_photos = MultipleFileField(
         required=False,
         label="Multi-Angle Face Photos (1-5 photos)",
-        help_text="Upload 1 to 5 photos from different angles. AI will calculate the optimal 128-D centroid vector."
+        help_text="Upload 1 to 5 photos from different angles. InsightFace (buffalo_l) will extract 512-D embeddings."
     )
 
     class Meta(UserChangeForm.Meta):
@@ -87,60 +87,92 @@ class CustomUserAdmin(UserAdmin):
     list_filter = ('role', 'department', 'student_class', 'is_staff', 'is_active')
     search_fields = ('username', 'email', 'roll_number', 'first_name', 'last_name')
 
-    @admin.display(boolean=True, description='Face 128-D Indexed')
+    @admin.display(boolean=True, description='Face 512-D Indexed')
     def has_face_indexed(self, obj):
-        return bool(obj.face_embedding)
+        from .ai_engine import _parse_embedding_bank
+        return bool(_parse_embedding_bank(obj.face_embedding))
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
+
+        import hashlib
+        from .ai_engine import (
+            DUPLICATE_SIMILARITY_THRESHOLD,
+            FACE_EMBEDDING_DIM,
+            MAX_EMBEDDINGS_PER_STUDENT,
+            analyze_faces,
+            decode_image_with_exif,
+            select_diverse_embeddings,
+        )
+        from .face_registry import get_local_registry
 
         # 1. Process multiple face photos if uploaded
         uploaded_face_photos = request.FILES.getlist('face_photos')
         if uploaded_face_photos:
             try:
-                import numpy as np
-                from .ai_engine import decode_image_with_exif, generate_image_encodings
-                valid_embeddings = []
-                for p_file in uploaded_face_photos:
+                candidate_templates = []
+                for idx, p_file in enumerate(uploaded_face_photos):
                     if hasattr(p_file, 'seek'):
                         p_file.seek(0)
-                    img = decode_image_with_exif(p_file.read())
+                    raw_bytes = p_file.read()
+                    img = decode_image_with_exif(raw_bytes)
                     if img is not None:
-                        encs = generate_image_encodings(img)
-                        if encs:
-                            primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-                            valid_embeddings.append(primary_enc)
+                        faces = analyze_faces(img, strict_quality=True)
+                        if len(faces) == 1:
+                            f = faces[0]
+                            candidate_templates.append({
+                                'embedding': f['embedding'],
+                                'det_score': f['det_score'],
+                                'blur_score': f['blur_score'],
+                                'face_width': f['face_width'],
+                                'face_height': f['face_height'],
+                                'quality_score': f['quality_score'],
+                                'source_path': getattr(p_file, 'name', f'admin_{idx}.jpg'),
+                                'image_sha256': hashlib.sha256(raw_bytes).hexdigest(),
+                            })
                     if hasattr(p_file, 'seek'):
                         p_file.seek(0)
 
-                if valid_embeddings:
-                    avg_emb = np.mean(np.array(valid_embeddings, dtype=np.float32), axis=0)
-                    norm = np.linalg.norm(avg_emb)
-                    if norm > 0:
-                        avg_emb = avg_emb / norm
-                    all_embs = [e for e in valid_embeddings]
-                    all_embs.append(avg_emb.tolist())
-                    obj.face_embedding = all_embs
+                if candidate_templates:
+                    selected = select_diverse_embeddings(
+                        candidate_templates,
+                        max_count=MAX_EMBEDDINGS_PER_STUDENT,
+                        dup_threshold=DUPLICATE_SIMILARITY_THRESHOLD,
+                    )
+                    obj.face_embedding = [t['embedding'] for t in selected]
                     if not obj.profile_picture:
                         obj.profile_picture = uploaded_face_photos[-1]
                     obj.save()
+                    if obj.role == 'STUDENT':
+                        reg = get_local_registry()
+                        reg.upsert_student(
+                            student_id=obj.id,
+                            username=obj.username,
+                            full_name=f"{obj.first_name} {obj.last_name}".strip() or obj.username,
+                            roll_number=obj.roll_number,
+                            class_id=obj.student_class_id,
+                            profile_picture=getattr(obj.profile_picture, 'name', '') or '',
+                            is_active=obj.is_active,
+                        )
+                        reg.replace_student_embeddings(obj.id, selected, expected_dim=FACE_EMBEDDING_DIM)
                     self.message_user(
                         request,
-                        f"Extracted and indexed {len(valid_embeddings)}-angle 128-D face biometrics for {obj.username}."
+                        f"Extracted and indexed {len(selected)} InsightFace 512-D template(s) for {obj.username}."
                     )
                 else:
                     self.message_user(
                         request,
-                        "Note: No clear face detected in the uploaded face photos.",
+                        "Note: No clear single face detected in the uploaded face photos.",
                         level=messages.WARNING
                     )
             except Exception as e:
                 self.message_user(request, f"Face biometric processing notice: {e}", level=messages.WARNING)
 
-        # 2. Re-extract from single profile_picture if uploaded/changed or missing face_embedding
-        elif obj.profile_picture and (not obj.face_embedding or 'profile_picture' in getattr(form, 'changed_data', [])):
+        # 2. Re-extract from single profile_picture if uploaded/changed or missing valid 512-D embedding
+        elif obj.profile_picture and (
+            not self.has_face_indexed(obj) or 'profile_picture' in getattr(form, 'changed_data', [])
+        ):
             try:
-                from .ai_engine import decode_image_with_exif, generate_image_encodings
                 img_bytes = None
                 if 'profile_picture' in request.FILES:
                     f_obj = request.FILES['profile_picture']
@@ -156,14 +188,36 @@ class CustomUserAdmin(UserAdmin):
                 if img_bytes:
                     img = decode_image_with_exif(img_bytes)
                     if img is not None:
-                        encs = generate_image_encodings(img)
-                        if encs:
-                            primary_enc = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
-                            obj.face_embedding = [primary_enc]
+                        faces = analyze_faces(img, strict_quality=True)
+                        if len(faces) == 1:
+                            f = faces[0]
+                            tpl = {
+                                'embedding': f['embedding'],
+                                'det_score': f['det_score'],
+                                'blur_score': f['blur_score'],
+                                'face_width': f['face_width'],
+                                'face_height': f['face_height'],
+                                'quality_score': f['quality_score'],
+                                'source_path': getattr(obj.profile_picture, 'name', 'profile_picture'),
+                                'image_sha256': hashlib.sha256(img_bytes).hexdigest(),
+                            }
+                            obj.face_embedding = [f['embedding']]
                             obj.save(update_fields=['face_embedding'])
-                            self.message_user(request, f"Extracted 128-D face biometrics from {obj.username}'s profile photo.")
+                            if obj.role == 'STUDENT':
+                                reg = get_local_registry()
+                                reg.upsert_student(
+                                    student_id=obj.id,
+                                    username=obj.username,
+                                    full_name=f"{obj.first_name} {obj.last_name}".strip() or obj.username,
+                                    roll_number=obj.roll_number,
+                                    class_id=obj.student_class_id,
+                                    profile_picture=getattr(obj.profile_picture, 'name', '') or '',
+                                    is_active=obj.is_active,
+                                )
+                                reg.replace_student_embeddings(obj.id, [tpl], expected_dim=FACE_EMBEDDING_DIM)
+                            self.message_user(request, f"Extracted 512-D InsightFace biometrics from {obj.username}'s profile photo.")
                         else:
-                            self.message_user(request, f"Note: No clear face detected in {obj.username}'s profile photo. Face biometrics not indexed.", level=messages.WARNING)
+                            self.message_user(request, f"Note: No clear single face detected in {obj.username}'s profile photo. Face biometrics not indexed.", level=messages.WARNING)
             except Exception as e:
                 self.message_user(request, f"Biometric processing notice: {e}", level=messages.WARNING)
 

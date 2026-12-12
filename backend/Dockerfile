@@ -1,46 +1,34 @@
-# Production Dockerfile for VeriFace AI on Render.com (Optimized for 512MB RAM & Low Memory Build)
+# Production Dockerfile for VeriFace AI on Render.com
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
-ENV CMAKE_BUILD_PARALLEL_LEVEL=1
-ENV MAKEFLAGS="-j1"
 ENV PORT=8000
+ENV FACE_MODEL_NAME=buffalo_l
+ENV FACE_DET_SIZE=640
+ENV FACE_DETECTION_THRESHOLD=0.50
+ENV FACE_MIN_SIZE=40
+ENV FACE_MIN_BLUR_VARIANCE=25.0
+ENV FACE_MATCH_THRESHOLD=0.42
+ENV FACE_MATCH_MARGIN=0.08
 
 WORKDIR /app
 
-# Install minimal system dependencies required for C++ build, Git, and OpenCV
+# Install minimal system dependencies required for OpenCV and InsightFace
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
-    cmake \
-    git \
-    libopenblas-dev \
-    liblapack-dev \
     libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# Crucial: setuptools<82.0.0 is strictly required because face_recognition_models imports pkg_resources!
-RUN pip install --no-cache-dir "setuptools<82.0.0" wheel pip
+RUN pip install --no-cache-dir --upgrade pip wheel setuptools
 
-# Install numpy and Pillow (PIL) required by face_recognition api
-RUN pip install --no-cache-dir numpy==1.26.4 pillow>=10.2.0
-
-# Compile dlib strictly with 1 thread
-RUN CMAKE_BUILD_PARALLEL_LEVEL=1 pip install --no-cache-dir dlib==19.24.4
-
-# Install official models package
-RUN pip install --no-cache-dir git+https://github.com/ageitgey/face_recognition_models
-
-# Install face-recognition
-RUN pip install --no-cache-dir --no-deps face-recognition==1.3.0
-
-# Verify face_recognition imports successfully right inside the build step!
-RUN python -c "import face_recognition; print(' Face Recognition Engine Ready!')"
-
-# Copy and install application requirements
+# Copy and install application requirements (includes insightface + onnxruntime)
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Verify InsightFace & ONNX Runtime import cleanly
+RUN python -c "import insightface, onnxruntime; print('InsightFace Engine Ready! Providers:', onnxruntime.get_available_providers())"
 
 # Copy application source code
 COPY . .
