@@ -81,6 +81,7 @@ CHANNEL_LAYERS = {
 
 import dj_database_url
 from dotenv import load_dotenv
+from urllib.parse import urlparse, urlunparse
 
 # Load environment variables from .env
 load_dotenv(BASE_DIR / '.env')
@@ -90,7 +91,17 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 USE_SQLITE = os.getenv('USE_SQLITE', 'True').lower() in ('true', '1', 't')
 
 if DATABASE_URL and not USE_SQLITE:
-    is_tx_pooler = (':6543/' in DATABASE_URL) or (
+    parsed_db = urlparse(DATABASE_URL)
+    if (
+        parsed_db.hostname
+        and 'pooler.supabase.com' in parsed_db.hostname
+        and parsed_db.port == 5432
+        and os.getenv('DB_KEEP_SESSION_POOLER', 'False').lower() not in ('true', '1', 't')
+    ):
+        new_netloc = parsed_db.netloc.rsplit(':5432', 1)[0] + ':6543'
+        DATABASE_URL = urlunparse(parsed_db._replace(netloc=new_netloc))
+        os.environ['DATABASE_URL'] = DATABASE_URL
+    is_tx_pooler = (':6543' in DATABASE_URL) or (
         os.getenv('DB_TRANSACTION_POOLER', 'False').lower() in ('true', '1', 't')
     )
     # Behind Supabase PgBouncer/pooler with Daphne multi-threaded ASGI workers,
@@ -98,8 +109,8 @@ if DATABASE_URL and not USE_SQLITE:
     default_conn_max_age = '0' if ('pooler.supabase.com' in DATABASE_URL or is_tx_pooler) else '60'
     conn_max_age = int(os.getenv('DB_CONN_MAX_AGE', default_conn_max_age))
     DATABASES = {
-        'default': dj_database_url.config(
-            default=DATABASE_URL,
+        'default': dj_database_url.parse(
+            DATABASE_URL,
             conn_max_age=conn_max_age,
             conn_health_checks=conn_max_age > 0,
             disable_server_side_cursors=is_tx_pooler,
