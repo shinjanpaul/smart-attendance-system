@@ -2417,29 +2417,32 @@
         };
         await Promise.all([worker(), worker(), worker()]);
 
+        if (!usingNativeDiskCache) {
+          _updatePreloadUI('Caching Locally', 'Saving buffalo_l chunks to browser IndexedDB...', totalBytes, totalBytes);
+          await _saveCachedModelsChunked(detBytes, downloadedParts, detMeta.sha256, recMeta.sha256);
+        }
+
+        // Assemble recBytes while releasing each downloaded chunk immediately to curb peak RAM
         const recBytes = new Uint8Array(recMeta.size);
         let offset = 0;
-        for (const pBuf of downloadedParts) {
+        for (let i = 0; i < downloadedParts.length; i++) {
+          const pBuf = downloadedParts[i];
           recBytes.set(pBuf, offset);
           offset += pBuf.length;
+          downloadedParts[i] = null;
         }
         const recHash = await _sha256Hex(recBytes);
         if (recHash && recMeta.sha256 && recHash !== recMeta.sha256) {
           throw new Error('w600k_r50.onnx reassembly SHA-256 mismatch');
         }
 
-        const record = {
+        return {
           det_10g: detBytes.buffer,
           w600k_r50: recBytes.buffer,
           det_sha256: detMeta.sha256,
           w_sha256: recMeta.sha256,
           cachedAt: Date.now(),
         };
-        if (!usingNativeDiskCache) {
-          _updatePreloadUI('Caching Locally', 'Saving buffalo_l chunks to browser IndexedDB...', totalBytes, totalBytes);
-          await _saveCachedModelsChunked(detBytes, downloadedParts, detMeta.sha256, recMeta.sha256);
-        }
-        return record;
       }
 
       async function _initInternal() {
@@ -2465,7 +2468,10 @@
         _updatePreloadUI('Compiling Sessions', 'Initializing SCRFD detector & ArcFace ResNet-50 in browser...', 1, 1);
         const sessOpts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
         detSession = await ort.InferenceSession.create(new Uint8Array(cached.det_10g), sessOpts);
+        cached.det_10g = null;
         recSession = await ort.InferenceSession.create(new Uint8Array(cached.w600k_r50), sessOpts);
+        cached.w600k_r50 = null;
+        cached = null;
         isReady = true;
         _updatePreloadUI('Ready', 'InsightFace buffalo_l ready in browser!', 1, 1);
       }

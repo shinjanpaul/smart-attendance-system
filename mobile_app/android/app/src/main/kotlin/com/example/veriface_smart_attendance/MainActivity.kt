@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -31,6 +32,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private var lastRenderCrashMs: Long = 0L
+    }
     private var webView: WebView? = null
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private val FILE_CHOOSER_REQUEST_CODE = 1001
@@ -137,6 +141,28 @@ class MainActivity : FlutterActivity() {
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 return false
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                runOnUiThread {
+                    webView?.let {
+                        (it.parent as? ViewGroup)?.removeView(it)
+                        it.destroy()
+                    }
+                    webView = null
+                    val now = System.currentTimeMillis()
+                    if (now - lastRenderCrashMs > 10_000L) {
+                        lastRenderCrashMs = now
+                        recreate()
+                    } else {
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Low device memory during AI init. Close background apps and reopen VeriFace AI.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                return true
             }
 
             override fun shouldInterceptRequest(
