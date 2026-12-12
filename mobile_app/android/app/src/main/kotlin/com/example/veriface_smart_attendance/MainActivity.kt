@@ -13,6 +13,8 @@ import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -20,6 +22,13 @@ import android.widget.FrameLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : FlutterActivity() {
     private var webView: WebView? = null
@@ -124,10 +133,146 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // WebViewClient: Keep page navigation internal to the application
+        // WebViewClient: Keep page navigation internal & cache heavy ONNX weights in app internal storage
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 return false
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                if (request == null || !request.method.equals("GET", ignoreCase = true)) {
+                    return null
+                }
+                val urlStr = request.url?.toString() ?: return null
+                val cacheRelPath = when {
+                    urlStr.startsWith("https://ymcakklhzkuylowlhzms.supabase.co/storage/v1/object/public/insightface-models/") ->
+                        "models/" + urlStr.substringAfter("insightface-models/").substringBefore("?")
+                    urlStr.startsWith("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/") ->
+                        "ort/" + urlStr.substringAfter("onnxruntime-web@1.20.1/dist/").substringBefore("?")
+                    else -> return null
+                }
+                if (cacheRelPath.contains("..")) return null
+
+                val mimeType = when {
+                    cacheRelPath.endsWith(".wasm", ignoreCase = true) -> "application/wasm"
+                    cacheRelPath.endsWith(".js", ignoreCase = true) || cacheRelPath.endsWith(".mjs", ignoreCase = true) -> "application/javascript"
+                    cacheRelPath.endsWith(".json", ignoreCase = true) -> "application/json"
+                    else -> "application/octet-stream"
+                }
+
+                val cacheDir = File(filesDir, "veriface_onnx_cache")
+                val targetFile = File(cacheDir, cacheRelPath)
+                if (urlStr.contains("refresh_cache=1") && targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (targetFile.exists() && targetFile.length() > 0L) {
+                    val headers = mapOf(
+                        "Access-Control-Allow-Origin" to "*",
+                        "Access-Control-Expose-Headers" to "Content-Length, X-VeriFace-Disk-Cache",
+                        "Content-Length" to targetFile.length().toString(),
+                        "X-VeriFace-Disk-Cache" to "hit"
+                    )
+                    return try {
+                        WebResourceResponse(mimeType, "UTF-8", 200, "OK", headers, FileInputStream(targetFile))
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+
+                // First-time download: stream live to WebView while teeing to internal app storage
+                return try {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = true
+                        requestMethod = "GET"
+                    }
+                    val statusCode = conn.responseCode
+                    if (statusCode !in 200..299) {
+                        conn.disconnect()
+                        return null
+                    }
+                    val expectedLen = conn.contentLengthLong
+                    targetFile.parentFile?.mkdirs()
+                    val tmpFile = File(targetFile.parentFile, "${targetFile.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+                    val teeOut = FileOutputStream(tmpFile)
+                    val upstream = conn.inputStream
+
+                    val teeStream = object : FilterInputStream(upstream) {
+                        private var bytesWritten = 0L
+                        private var completed = false
+                        private var closed = false
+
+                        private fun maybeFinalize(eof: Boolean) {
+                            if (eof && (expectedLen < 0L || bytesWritten == expectedLen)) {
+                                completed = true
+                            }
+                        }
+
+                        override fun read(): Int {
+                            val b = super.read()
+                            if (b == -1) {
+                                maybeFinalize(true)
+                            } else {
+                                teeOut.write(b)
+                                bytesWritten++
+                            }
+                            return b
+                        }
+
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            val n = super.read(b, off, len)
+                            if (n == -1) {
+                                maybeFinalize(true)
+                            } else if (n > 0) {
+                                teeOut.write(b, off, n)
+                                bytesWritten += n
+                            }
+                            return n
+                        }
+
+                        override fun close() {
+                            if (closed) return
+                            closed = true
+                            try {
+                                teeOut.flush()
+                                teeOut.close()
+                            } catch (_: Exception) {
+                            }
+                            try {
+                                super.close()
+                            } catch (_: Exception) {
+                            }
+                            try {
+                                conn.disconnect()
+                            } catch (_: Exception) {
+                            }
+                            if (completed && tmpFile.length() > 0L) {
+                                if (targetFile.exists()) targetFile.delete()
+                                if (!tmpFile.renameTo(targetFile)) {
+                                    tmpFile.delete()
+                                }
+                            } else {
+                                tmpFile.delete()
+                            }
+                        }
+                    }
+
+                    val headers = mutableMapOf(
+                        "Access-Control-Allow-Origin" to "*",
+                        "Access-Control-Expose-Headers" to "Content-Length, X-VeriFace-Disk-Cache",
+                        "X-VeriFace-Disk-Cache" to "caching"
+                    )
+                    if (expectedLen > 0L) {
+                        headers["Content-Length"] = expectedLen.toString()
+                    }
+                    WebResourceResponse(mimeType, "UTF-8", 200, "OK", headers, teeStream)
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
 

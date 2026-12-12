@@ -2218,28 +2218,96 @@
         });
       }
 
+      async function _idbPut(store, key, val) {
+        return new Promise((resolve, reject) => {
+          const req = store.put(val, key);
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error || new Error('IndexedDB put failed'));
+        });
+      }
+
+      async function _idbGet(store, key) {
+        return new Promise((resolve) => {
+          const req = store.get(key);
+          req.onsuccess = () => resolve(req.result ?? null);
+          req.onerror = () => resolve(null);
+        });
+      }
+
+      function _assembleParts(parts) {
+        const total = parts.reduce((acc, buf) => acc + (buf ? buf.byteLength : 0), 0);
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const buf of parts) {
+          const u8 = new Uint8Array(buf);
+          out.set(u8, offset);
+          offset += u8.byteLength;
+        }
+        return out.buffer;
+      }
+
       async function _getCachedModels() {
         try {
           const db = await _openModelDB();
-          return await new Promise((resolve) => {
-            const tx = db.transaction(IDB_STORE, 'readonly');
-            const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-            req.onsuccess = () => resolve(req.result || null);
-            req.onerror = () => resolve(null);
-          });
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const store = tx.objectStore(IDB_STORE);
+          const meta = await _idbGet(store, `${IDB_KEY}_meta`);
+          if (meta && meta.partsCount > 0) {
+            const detBuf = await _idbGet(store, `${IDB_KEY}_det`);
+            if (detBuf) {
+              const parts = [];
+              let allOk = true;
+              for (let i = 0; i < meta.partsCount; i++) {
+                const pBuf = await _idbGet(store, `${IDB_KEY}_part_${i}`);
+                if (!pBuf) {
+                  allOk = false;
+                  break;
+                }
+                parts.push(pBuf);
+              }
+              if (allOk) {
+                return {
+                  det_10g: detBuf,
+                  w600k_r50: _assembleParts(parts),
+                  det_sha256: meta.det_sha256,
+                  w_sha256: meta.w_sha256,
+                  cachedAt: meta.cachedAt,
+                };
+              }
+            }
+          }
+          // Backward compatibility with legacy single-record cache
+          const legacy = await _idbGet(store, IDB_KEY);
+          return legacy || null;
         } catch (e) {
           return null;
         }
       }
 
-      async function _saveCachedModels(record) {
+      async function _saveCachedModelsChunked(detBytes, partBuffers, detSha, recSha) {
         try {
+          if (navigator.storage && typeof navigator.storage.persist === 'function') {
+            await navigator.storage.persist().catch(() => {});
+          }
           const db = await _openModelDB();
-          await new Promise((resolve) => {
+          // Store each <=17 MB chunk in its own transaction to stay well below Chromium's 128 MB IPC limit
+          const putSingle = (key, val) => new Promise((resolve, reject) => {
             const tx = db.transaction(IDB_STORE, 'readwrite');
-            tx.objectStore(IDB_STORE).put(record, IDB_KEY);
+            tx.objectStore(IDB_STORE).put(val, key);
             tx.oncomplete = () => resolve();
-            tx.onerror = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error(`IDB tx failed on ${key}`));
+            tx.onabort = () => reject(tx.error || new Error(`IDB tx aborted on ${key}`));
+          });
+          await putSingle(`${IDB_KEY}_det`, detBytes.buffer.slice(detBytes.byteOffset, detBytes.byteOffset + detBytes.byteLength));
+          for (let i = 0; i < partBuffers.length; i++) {
+            const p = partBuffers[i];
+            await putSingle(`${IDB_KEY}_part_${i}`, p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength));
+          }
+          await putSingle(`${IDB_KEY}_meta`, {
+            partsCount: partBuffers.length,
+            det_sha256: detSha,
+            w_sha256: recSha,
+            cachedAt: Date.now(),
           });
         } catch (e) {
           console.warn('Model cache save skipped:', e);
@@ -2254,9 +2322,11 @@
           .join('');
       }
 
-      async function _fetchWithProgress(url, onChunkBytes) {
+      async function _fetchWithProgress(url, onChunkBytes, onCacheHeader) {
         const res = await fetch(url, { mode: 'cors', cache: 'force-cache' });
         if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        const diskHeader = res.headers ? (res.headers.get('X-VeriFace-Disk-Cache') || '') : '';
+        if (onCacheHeader && diskHeader) onCacheHeader(diskHeader);
         if (!res.body || !res.body.getReader) {
           const buf = new Uint8Array(await res.arrayBuffer());
           onChunkBytes(buf.length);
@@ -2283,7 +2353,10 @@
 
       async function _downloadModels() {
         _updatePreloadUI('Fetching Manifest', 'Connecting to model CDN...', 0, 191307687);
-        const manRes = await fetch(MANIFEST_URL, { mode: 'cors', cache: 'no-cache' });
+        let manRes = await fetch(MANIFEST_URL, { mode: 'cors', cache: 'default' });
+        if (!manRes.ok) {
+          manRes = await fetch(`${MANIFEST_URL}?refresh_cache=1`, { mode: 'cors', cache: 'no-cache' });
+        }
         if (!manRes.ok) throw new Error(`Manifest fetch failed: HTTP ${manRes.status}`);
         const manifest = await manRes.json();
 
@@ -2291,21 +2364,42 @@
         const recMeta = manifest.w600k_r50;
         const totalBytes = (detMeta.size || 0) + (recMeta.size || 0);
         let downloadedBytes = 0;
+        let usingNativeDiskCache = false;
+        let sawDiskHit = false;
+
+        const onCacheHeader = (hdr) => {
+          if (hdr === 'hit' || hdr === 'caching') usingNativeDiskCache = true;
+          if (hdr === 'hit') sawDiskHit = true;
+        };
 
         const addProgress = (delta, label) => {
           downloadedBytes += delta;
-          _updatePreloadUI(label, 'Downloading InsightFace buffalo_l once for offline browser cache...', downloadedBytes, totalBytes);
+          const desc = sawDiskHit
+            ? 'Loading cached InsightFace buffalo_l from device storage...'
+            : 'Downloading InsightFace buffalo_l once for offline browser cache...';
+          _updatePreloadUI(label, desc, downloadedBytes, totalBytes);
+        };
+
+        const fetchVerified = async (relPath, expectedSha, stepLabel) => {
+          const url = `${MODEL_BASE_URL}${relPath}`;
+          let bytes = await _fetchWithProgress(url, (n) => addProgress(n, stepLabel), onCacheHeader);
+          let hash = await _sha256Hex(bytes);
+          if (hash && expectedSha && hash !== expectedSha) {
+            bytes = await _fetchWithProgress(`${url}?refresh_cache=1`, () => {}, onCacheHeader);
+            hash = await _sha256Hex(bytes);
+            if (hash && expectedSha && hash !== expectedSha) {
+              throw new Error(`${relPath} SHA-256 verification failed`);
+            }
+          }
+          return bytes;
         };
 
         // 1. Download det_10g.onnx (16.9 MB)
-        const detBytes = await _fetchWithProgress(
-          `${MODEL_BASE_URL}${detMeta.path}`,
-          (n) => addProgress(n, 'Downloading Detector (det_10g.onnx)')
+        const detBytes = await fetchVerified(
+          detMeta.path,
+          detMeta.sha256,
+          sawDiskHit ? 'Loading Detector (Cached)' : 'Downloading Detector (det_10g.onnx)'
         );
-        const detHash = await _sha256Hex(detBytes);
-        if (detHash && detMeta.sha256 && detHash !== detMeta.sha256) {
-          throw new Error('det_10g.onnx SHA-256 verification failed');
-        }
 
         // 2. Download w600k_r50.onnx parts concurrently (3 parallel streams)
         const parts = recMeta.parts || [];
@@ -2315,15 +2409,10 @@
           while (nextIdx < parts.length) {
             const idx = nextIdx++;
             const p = parts[idx];
-            const buf = await _fetchWithProgress(
-              `${MODEL_BASE_URL}${p.path}`,
-              (n) => addProgress(n, `Downloading Recognizer (w600k_r50 ${idx + 1}/${parts.length})`)
-            );
-            const pHash = await _sha256Hex(buf);
-            if (pHash && p.sha256 && pHash !== p.sha256) {
-              throw new Error(`Chunk ${p.path} SHA-256 mismatch`);
-            }
-            downloadedParts[idx] = buf;
+            const label = sawDiskHit
+              ? `Loading Recognizer (${idx + 1}/${parts.length})`
+              : `Downloading Recognizer (w600k_r50 ${idx + 1}/${parts.length})`;
+            downloadedParts[idx] = await fetchVerified(p.path, p.sha256, label);
           }
         };
         await Promise.all([worker(), worker(), worker()]);
@@ -2346,8 +2435,10 @@
           w_sha256: recMeta.sha256,
           cachedAt: Date.now(),
         };
-        _updatePreloadUI('Caching Locally', 'Saving buffalo_l weights to browser IndexedDB...', totalBytes, totalBytes);
-        await _saveCachedModels(record);
+        if (!usingNativeDiskCache) {
+          _updatePreloadUI('Caching Locally', 'Saving buffalo_l chunks to browser IndexedDB...', totalBytes, totalBytes);
+          await _saveCachedModelsChunked(detBytes, downloadedParts, detMeta.sha256, recMeta.sha256);
+        }
         return record;
       }
 
