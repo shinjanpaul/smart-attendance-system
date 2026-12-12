@@ -6138,6 +6138,15 @@
           }
         });
 
+        // Convert content:// File into in-memory Blob so Android WebView File/Blob decode never stalls
+        let decodeBlob = file;
+        try {
+          if (typeof file.arrayBuffer === 'function') {
+            const buf = await file.arrayBuffer();
+            decodeBlob = new Blob([buf], { type: file.type || 'image/jpeg' });
+          }
+        } catch (_) {}
+
         // Use createImageBitmap with subsampled decode to avoid 50MP OOM spikes on Samsung cameras
         if (typeof createImageBitmap === 'function') {
           let bmp = null;
@@ -6145,19 +6154,20 @@
             const opts = (file.size && file.size > 400 * 1024)
               ? { imageOrientation: 'from-image', resizeWidth: maxDim, resizeQuality: 'medium' }
               : { imageOrientation: 'from-image' };
-            bmp = await createImageBitmap(file, opts);
+            bmp = await createImageBitmap(decodeBlob, opts);
             const resized = await encodeCanvasToJpeg(bmp, bmp.width, bmp.height);
+            decodeBlob = null;
             return resized;
           } catch (_) {
-            // Fall through to objectURL decode if resize options unsupported
+            // Fall through to ObjectURL / DataURL decode
           } finally {
             if (bmp && typeof bmp.close === 'function') bmp.close();
           }
         }
 
-        // Fallback via ObjectURL (avoids base64 DataURL memory duplication)
-        return await new Promise((resolve) => {
-          const objUrl = URL.createObjectURL(file);
+        // Fallback via ObjectURL, with DataURL fallback if blob:null fails in Android WebView
+        const viaObjectUrl = await new Promise((resolve) => {
+          const objUrl = URL.createObjectURL(decodeBlob);
           const img = new Image();
           img.onload = async () => {
             const out = await encodeCanvasToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
@@ -6167,9 +6177,36 @@
           };
           img.onerror = () => {
             URL.revokeObjectURL(objUrl);
-            resolve(file);
+            resolve(null);
           };
           img.src = objUrl;
+        });
+        if (viaObjectUrl) {
+          decodeBlob = null;
+          return viaObjectUrl;
+        }
+
+        return await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = (e) => {
+            const img = new Image();
+            img.onload = async () => {
+              const out = await encodeCanvasToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+              img.src = '';
+              decodeBlob = null;
+              resolve(out);
+            };
+            img.onerror = () => {
+              decodeBlob = null;
+              resolve(file);
+            };
+            img.src = e.target.result;
+          };
+          reader.onerror = () => {
+            decodeBlob = null;
+            resolve(file);
+          };
+          reader.readAsDataURL(decodeBlob);
         });
       } catch (e) {
         return file;
@@ -6275,10 +6312,24 @@
           `;
           itemsList.appendChild(itemDiv);
 
-          const setThumb = (src) => {
+          const setThumb = (src, revokeOnLoad = false) => {
             const img = document.getElementById(`thumb-${idx}`);
             const spin = document.getElementById(`spin-${idx}`);
             if (img) {
+              img.onerror = () => {
+                if (revokeOnLoad) {
+                  reader.onload = (ev) => {
+                    img.onerror = null;
+                    img.src = ev.target.result;
+                  };
+                  reader.readAsDataURL(file);
+                }
+              };
+              if (revokeOnLoad) {
+                img.onload = () => {
+                  try { URL.revokeObjectURL(src); } catch (_) {}
+                };
+              }
               img.src = src;
               img.classList.remove('hidden');
             }
@@ -6288,13 +6339,13 @@
           if (window.URL && window.URL.createObjectURL) {
             try {
               const blobUrl = URL.createObjectURL(file);
-              setThumb(blobUrl);
+              setThumb(blobUrl, true);
             } catch(e) {
-              reader.onload = (ev) => setThumb(ev.target.result);
+              reader.onload = (ev) => setThumb(ev.target.result, false);
               reader.readAsDataURL(file);
             }
           } else {
-            reader.onload = (ev) => setThumb(ev.target.result);
+            reader.onload = (ev) => setThumb(ev.target.result, false);
             reader.readAsDataURL(file);
           }
         });
@@ -6481,8 +6532,11 @@
           navigateTo('attendance-review');
         } else {
           if (modal) modal.classList.add('hidden');
-          const errData = await res.json().catch(() => ({}));
-          const errMsg = errData.error || errData.detail || `Server returned HTTP ${res.status} (${res.statusText || 'Notice'})`;
+          const rawErrText = await res.text().catch(() => '');
+          let errData = {};
+          try { errData = JSON.parse(rawErrText); } catch (_) {}
+          const snippet = rawErrText ? rawErrText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180) : '';
+          const errMsg = errData.error || errData.detail || snippet || `Server returned HTTP ${res.status} (${res.statusText || 'Notice'})`;
           alert('AI Processing Notice: ' + errMsg);
         }
       } catch (err) {

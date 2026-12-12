@@ -93,15 +93,20 @@ if DATABASE_URL and not USE_SQLITE:
     is_tx_pooler = (':6543/' in DATABASE_URL) or (
         os.getenv('DB_TRANSACTION_POOLER', 'False').lower() in ('true', '1', 't')
     )
+    # Behind Supabase PgBouncer/pooler with Daphne multi-threaded ASGI workers,
+    # holding persistent DB connections (conn_max_age=600) quickly hits max pool_size=15.
+    default_conn_max_age = '0' if ('pooler.supabase.com' in DATABASE_URL or is_tx_pooler) else '60'
+    conn_max_age = int(os.getenv('DB_CONN_MAX_AGE', default_conn_max_age))
     DATABASES = {
         'default': dj_database_url.config(
             default=DATABASE_URL,
-            conn_max_age=600,
-            conn_health_checks=True,
+            conn_max_age=conn_max_age,
+            conn_health_checks=conn_max_age > 0,
             disable_server_side_cursors=is_tx_pooler,
             ssl_require=os.getenv('DB_SSL_REQUIRE', 'True').lower() in ('true', '1', 't'),
         )
     }
+    DATABASES['default'].setdefault('OPTIONS', {})['connect_timeout'] = 10
 else:
     DATABASES = {
         'default': {
