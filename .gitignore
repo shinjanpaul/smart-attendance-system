@@ -14,6 +14,9 @@ env/
 .env.*
 !.env.example
 
+# Android APK build outputs (exceeds GitHub 100 MB limit)
+*.apk
+
 # Django
 *.log
 staticfiles/

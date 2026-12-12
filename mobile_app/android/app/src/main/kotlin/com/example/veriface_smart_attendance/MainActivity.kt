@@ -80,15 +80,37 @@ class MainActivity : FlutterActivity() {
                 fileUploadCallback?.onReceiveValue(null)
                 fileUploadCallback = filePathCallback
 
+                val acceptTypes = fileChooserParams?.acceptTypes
+                    ?.flatMap { it.split(",") }
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?: emptyList()
+                val wantsNonImage = acceptTypes.any { !it.startsWith("image/") }
+                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "image/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    type = if (wantsNonImage) "*/*" else "image/*"
+                    if (wantsNonImage) {
+                        val mimeTypes = mutableListOf<String>()
+                        acceptTypes.forEach { t ->
+                            when {
+                                t.contains("/") -> mimeTypes.add(t)
+                                t.equals(".pdf", ignoreCase = true) -> mimeTypes.add("application/pdf")
+                                t.equals(".doc", ignoreCase = true) -> mimeTypes.add("application/msword")
+                                t.equals(".docx", ignoreCase = true) -> mimeTypes.add("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                            }
+                        }
+                        if (mimeTypes.isNotEmpty()) {
+                            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+                        }
+                    }
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
                 }
 
                 val chooserIntent = Intent(Intent.ACTION_CHOOSER).apply {
                     putExtra(Intent.EXTRA_INTENT, intent)
-                    putExtra(Intent.EXTRA_TITLE, "Select Classroom Photos or Camera")
+                    putExtra(Intent.EXTRA_TITLE, if (wantsNonImage) "Select File or Photo" else "Select Classroom Photos or Camera")
                 }
 
                 try {

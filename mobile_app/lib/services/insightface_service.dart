@@ -549,8 +549,9 @@ class InsightFaceService {
     if (imageBytes.isEmpty) return [];
 
     // Decode & apply EXIF orientation in a worker isolate.
-    var activeFrame = await Isolate.run(() => _prepareDetFrame(imageBytes, 0));
-    if (activeFrame == null) return [];
+    final initialFrame = await Isolate.run(() => _prepareDetFrame(imageBytes, 0));
+    if (initialFrame == null) return [];
+    _PreparedDetFrame activeFrame = initialFrame;
 
     final baseRgb = activeFrame.rgbBytes;
     final baseW = activeFrame.width;
