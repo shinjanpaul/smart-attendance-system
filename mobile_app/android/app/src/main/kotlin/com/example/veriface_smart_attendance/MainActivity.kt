@@ -188,6 +188,7 @@ class MainActivity : FlutterActivity() {
                     cacheRelPath.endsWith(".json", ignoreCase = true) -> "application/json"
                     else -> "application/octet-stream"
                 }
+                val textEncoding = if (mimeType == "application/javascript" || mimeType == "application/json") "UTF-8" else null
 
                 val cacheDir = File(filesDir, "veriface_onnx_cache")
                 val targetFile = File(cacheDir, cacheRelPath)
@@ -202,7 +203,7 @@ class MainActivity : FlutterActivity() {
                         "X-VeriFace-Disk-Cache" to "hit"
                     )
                     return try {
-                        WebResourceResponse(mimeType, "UTF-8", 200, "OK", headers, FileInputStream(targetFile))
+                        WebResourceResponse(mimeType, textEncoding, 200, "OK", headers, FileInputStream(targetFile))
                     } catch (_: Exception) {
                         null
                     }
@@ -295,7 +296,7 @@ class MainActivity : FlutterActivity() {
                     if (expectedLen > 0L) {
                         headers["Content-Length"] = expectedLen.toString()
                     }
-                    WebResourceResponse(mimeType, "UTF-8", 200, "OK", headers, teeStream)
+                    WebResourceResponse(mimeType, textEncoding, 200, "OK", headers, teeStream)
                 } catch (_: Exception) {
                     null
                 }

@@ -2371,6 +2371,9 @@
           if (hdr === 'hit' || hdr === 'caching') usingNativeDiskCache = true;
           if (hdr === 'hit') sawDiskHit = true;
         };
+        if (manRes.headers) {
+          onCacheHeader(manRes.headers.get('X-VeriFace-Disk-Cache') || '');
+        }
 
         const addProgress = (delta, label) => {
           downloadedBytes += delta;
@@ -2604,6 +2607,23 @@
         return keep;
       }
 
+      function _disposeTensor(t) {
+        try {
+          if (t && typeof t.dispose === 'function') t.dispose();
+        } catch (_) {}
+      }
+
+      function _disposeOrtOutputs(outMap) {
+        if (!outMap || typeof outMap !== 'object') return;
+        for (const k of Object.keys(outMap)) {
+          _disposeTensor(outMap[k]);
+        }
+      }
+
+      function _yieldFrame() {
+        return new Promise((resolve) => setTimeout(resolve, 0));
+      }
+
       async function _detectSCRFD(canvas, detThresh = DET_THRESH) {
         const target = 640;
         const imRatio = canvas.height / canvas.width;
@@ -2635,50 +2655,59 @@
           blob[2 * plane + i] = (rgba[p + 2] - 127.5) / 128.0;
         }
 
-        const tensor = new ort.Tensor('float32', blob, [1, 3, target, target]);
-        const results = await detSession.run({ [detSession.inputNames[0]]: tensor });
-        const outNames = detSession.outputNames;
-        const strides = [8, 16, 32];
-        const fmc = 3;
-        const numAnchors = 2;
-        const dets = [];
+        let tensor = null;
+        let results = null;
+        try {
+          tensor = new ort.Tensor('float32', blob, [1, 3, target, target]);
+          results = await detSession.run({ [detSession.inputNames[0]]: tensor });
+          const outNames = detSession.outputNames;
+          const strides = [8, 16, 32];
+          const fmc = 3;
+          const numAnchors = 2;
+          const dets = [];
 
-        for (let sIdx = 0; sIdx < fmc; sIdx++) {
-          const stride = strides[sIdx];
-          const scores = results[outNames[sIdx]].data;
-          const bboxPreds = results[outNames[sIdx + fmc]].data;
-          const kpsPreds = results[outNames[sIdx + fmc * 2]].data;
-          const gridW = Math.floor(target / stride);
-          for (let i = 0; i < scores.length; i++) {
-            const score = scores[i];
-            if (score < detThresh) continue;
-            const cellIdx = Math.floor(i / numAnchors);
-            const gy = Math.floor(cellIdx / gridW);
-            const gx = cellIdx % gridW;
-            const cx = gx * stride;
-            const cy = gy * stride;
-            const bOff = i * 4;
-            const kOff = i * 10;
-            const kps = [];
-            for (let k = 0; k < 5; k++) {
-              kps.push([
-                (cx + kpsPreds[kOff + 2 * k] * stride) / detScale,
-                (cy + kpsPreds[kOff + 2 * k + 1] * stride) / detScale,
-              ]);
+          for (let sIdx = 0; sIdx < fmc; sIdx++) {
+            const stride = strides[sIdx];
+            const scores = results[outNames[sIdx]].data;
+            const bboxPreds = results[outNames[sIdx + fmc]].data;
+            const kpsPreds = results[outNames[sIdx + fmc * 2]].data;
+            const gridW = Math.floor(target / stride);
+            for (let i = 0; i < scores.length; i++) {
+              const score = scores[i];
+              if (score < detThresh) continue;
+              const cellIdx = Math.floor(i / numAnchors);
+              const gy = Math.floor(cellIdx / gridW);
+              const gx = cellIdx % gridW;
+              const cx = gx * stride;
+              const cy = gy * stride;
+              const bOff = i * 4;
+              const kOff = i * 10;
+              const kps = [];
+              for (let k = 0; k < 5; k++) {
+                kps.push([
+                  (cx + kpsPreds[kOff + 2 * k] * stride) / detScale,
+                  (cy + kpsPreds[kOff + 2 * k + 1] * stride) / detScale,
+                ]);
+              }
+              dets.push({
+                score,
+                bbox: [
+                  (cx - bboxPreds[bOff] * stride) / detScale,
+                  (cy - bboxPreds[bOff + 1] * stride) / detScale,
+                  (cx + bboxPreds[bOff + 2] * stride) / detScale,
+                  (cy + bboxPreds[bOff + 3] * stride) / detScale,
+                ],
+                kps,
+              });
             }
-            dets.push({
-              score,
-              bbox: [
-                (cx - bboxPreds[bOff] * stride) / detScale,
-                (cy - bboxPreds[bOff + 1] * stride) / detScale,
-                (cx + bboxPreds[bOff + 2] * stride) / detScale,
-                (cy + bboxPreds[bOff + 3] * stride) / detScale,
-              ],
-              kps,
-            });
           }
+          return _nms(dets, 0.4);
+        } finally {
+          _disposeTensor(tensor);
+          _disposeOrtOutputs(results);
+          detCanvas.width = 0;
+          detCanvas.height = 0;
         }
-        return _nms(dets, 0.4);
       }
 
       function _detectUprightRotationDeg(faces) {
@@ -2816,78 +2845,117 @@
         };
       }
 
-      async function _extractFacesFromCanvas(canvas, strictQuality, checkRotation) {
+      async function _extractFacesFromCanvas(canvas, strictQuality, checkRotation, onProgress) {
         let workCanvas = canvas;
-        let faces = await _detectSCRFD(workCanvas, DET_THRESH);
+        let createdTempCanvas = false;
+        try {
+          if (onProgress) onProgress({ stage: 'detecting' });
+          await _yieldFrame();
+          let faces = await _detectSCRFD(workCanvas, DET_THRESH);
 
-        if (checkRotation) {
-          if (faces.length > 0) {
-            const rotDeg = _detectUprightRotationDeg(faces);
-            if (rotDeg !== 0) {
-              workCanvas = _rotateCanvas(workCanvas, rotDeg);
-              faces = await _detectSCRFD(workCanvas, DET_THRESH);
-            }
-          } else {
-            for (const deg of [90, 270, 180]) {
-              const rotC = _rotateCanvas(workCanvas, deg);
-              const rotFaces = await _detectSCRFD(rotC, DET_THRESH);
-              if (rotFaces.length > 0) {
-                workCanvas = rotC;
-                faces = rotFaces;
-                break;
+          if (checkRotation) {
+            if (faces.length > 0) {
+              const rotDeg = _detectUprightRotationDeg(faces);
+              if (rotDeg !== 0) {
+                const prev = workCanvas;
+                workCanvas = _rotateCanvas(workCanvas, rotDeg);
+                if (createdTempCanvas && prev !== canvas) { prev.width = 0; prev.height = 0; }
+                createdTempCanvas = true;
+                await _yieldFrame();
+                faces = await _detectSCRFD(workCanvas, DET_THRESH);
+              }
+            } else {
+              for (const deg of [90, 270, 180]) {
+                const rotC = _rotateCanvas(canvas, deg);
+                await _yieldFrame();
+                const rotFaces = await _detectSCRFD(rotC, DET_THRESH);
+                if (rotFaces.length > 0) {
+                  if (createdTempCanvas && workCanvas !== canvas) { workCanvas.width = 0; workCanvas.height = 0; }
+                  workCanvas = rotC;
+                  createdTempCanvas = true;
+                  faces = rotFaces;
+                  break;
+                } else {
+                  rotC.width = 0;
+                  rotC.height = 0;
+                }
               }
             }
           }
-        }
 
-        if (!faces.length) return [];
-        const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
-        const rgba = ctx.getImageData(0, 0, workCanvas.width, workCanvas.height).data;
-        const out = [];
+          if (!faces.length) return [];
+          const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
+          const rgba = ctx.getImageData(0, 0, workCanvas.width, workCanvas.height).data;
+          const out = [];
 
-        for (const f of faces) {
-          const q = _assessQuality112(rgba, workCanvas.width, workCanvas.height, f, strictQuality);
-          if (!q.ok) continue;
+          for (let fIdx = 0; fIdx < faces.length; fIdx++) {
+            const f = faces[fIdx];
+            if (onProgress) onProgress({ stage: 'recognizing', faceIndex: fIdx + 1, faceCount: faces.length });
+            await _yieldFrame();
 
-          const tform = _estimateSimilarity(f.kps, ARCFACE_DST);
-          const crop112 = _warpAffine112(rgba, workCanvas.width, workCanvas.height, tform);
-          const recBlob = new Float32Array(3 * 112 * 112);
-          const pSize = 112 * 112;
-          for (let i = 0; i < pSize; i++) {
-            recBlob[i] = (crop112[i * 3] - 127.5) / 127.5;
-            recBlob[pSize + i] = (crop112[i * 3 + 1] - 127.5) / 127.5;
-            recBlob[2 * pSize + i] = (crop112[i * 3 + 2] - 127.5) / 127.5;
+            const q = _assessQuality112(rgba, workCanvas.width, workCanvas.height, f, strictQuality);
+            if (!q.ok) continue;
+
+            const tform = _estimateSimilarity(f.kps, ARCFACE_DST);
+            const crop112 = _warpAffine112(rgba, workCanvas.width, workCanvas.height, tform);
+            const recBlob = new Float32Array(3 * 112 * 112);
+            const pSize = 112 * 112;
+            for (let i = 0; i < pSize; i++) {
+              recBlob[i] = (crop112[i * 3] - 127.5) / 127.5;
+              recBlob[pSize + i] = (crop112[i * 3 + 1] - 127.5) / 127.5;
+              recBlob[2 * pSize + i] = (crop112[i * 3 + 2] - 127.5) / 127.5;
+            }
+            let recTensor = null;
+            let recOut = null;
+            let rawEmb = null;
+            try {
+              recTensor = new ort.Tensor('float32', recBlob, [1, 3, 112, 112]);
+              recOut = await recSession.run({ [recSession.inputNames[0]]: recTensor });
+              rawEmb = Float32Array.from(recOut[recSession.outputNames[0]].data);
+            } finally {
+              _disposeTensor(recTensor);
+              _disposeOrtOutputs(recOut);
+            }
+
+            let sumSq = 0;
+            for (let i = 0; i < rawEmb.length; i++) sumSq += rawEmb[i] * rawEmb[i];
+            const norm = Math.sqrt(sumSq);
+            if (norm <= 1e-8) continue;
+            const normed = new Array(rawEmb.length);
+            for (let i = 0; i < rawEmb.length; i++) normed[i] = Number((rawEmb[i] / norm).toFixed(6));
+
+            out.push({
+              bbox: q.bbox,
+              det_score: q.det_score,
+              blur_score: q.blur_score,
+              luminance: q.luminance,
+              face_width: q.face_width,
+              face_height: q.face_height,
+              quality_score: q.quality_score,
+              embedding: normed,
+            });
           }
-          const recTensor = new ort.Tensor('float32', recBlob, [1, 3, 112, 112]);
-          const recOut = await recSession.run({ [recSession.inputNames[0]]: recTensor });
-          const rawEmb = recOut[recSession.outputNames[0]].data;
-
-          let sumSq = 0;
-          for (let i = 0; i < rawEmb.length; i++) sumSq += rawEmb[i] * rawEmb[i];
-          const norm = Math.sqrt(sumSq);
-          if (norm <= 1e-8) continue;
-          const normed = new Array(rawEmb.length);
-          for (let i = 0; i < rawEmb.length; i++) normed[i] = Number((rawEmb[i] / norm).toFixed(6));
-
-          out.push({
-            bbox: q.bbox,
-            det_score: q.det_score,
-            blur_score: q.blur_score,
-            luminance: q.luminance,
-            face_width: q.face_width,
-            face_height: q.face_height,
-            quality_score: q.quality_score,
-            embedding: normed,
-          });
+          return out;
+        } finally {
+          if (createdTempCanvas && workCanvas && workCanvas !== canvas) {
+            workCanvas.width = 0;
+            workCanvas.height = 0;
+          }
         }
-        return out;
       }
 
-      async function analyzeSource(source, { fastMode = false, strictQuality = false, checkRotation = true } = {}) {
+      async function analyzeSource(source, { fastMode = false, strictQuality = false, checkRotation = true, onProgress = null } = {}) {
         await ensureReady();
         const canvas = await _sourceToCanvas(source, fastMode ? 800 : 1280);
         if (!canvas) return [];
-        return await _extractFacesFromCanvas(canvas, strictQuality, checkRotation);
+        try {
+          return await _extractFacesFromCanvas(canvas, strictQuality, checkRotation, onProgress);
+        } finally {
+          if (!(source instanceof HTMLCanvasElement)) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+        }
       }
 
       async function sha256File(file) {
@@ -6308,30 +6376,55 @@
       try {
         const extractedEmbeddings = [];
         const totalPhotos = state.stagedFiles.length;
-        for (let i = 0; i < totalPhotos; i++) {
-          const f = state.stagedFiles[i];
-          const faces = await VeriFaceInsightFace.analyzeSource(f, { fastMode: false, strictQuality: false });
-          for (const face of faces) {
-            extractedEmbeddings.push({
-              photo_index: i + 1,
-              embedding: face.embedding,
-              det_score: face.det_score,
-              blur_score: face.blur_score,
-              bbox: face.bbox,
+        try {
+          for (let i = 0; i < totalPhotos; i++) {
+            const f = state.stagedFiles[i];
+            if (modalFaces) modalFaces.textContent = `Photo ${i + 1}/${totalPhotos}: detecting faces...`;
+            if (modalStatus) modalStatus.textContent = 'Running local SCRFD detector';
+            const faces = await VeriFaceInsightFace.analyzeSource(f, {
+              fastMode: false,
+              strictQuality: false,
+              onProgress: (info) => {
+                if (info.stage === 'detecting') {
+                  if (modalFaces) modalFaces.textContent = `Photo ${i + 1}/${totalPhotos}: detecting faces...`;
+                  if (modalStatus) modalStatus.textContent = 'Running local SCRFD detector';
+                } else if (info.stage === 'recognizing') {
+                  if (modalFaces) modalFaces.textContent = `Photo ${i + 1}/${totalPhotos}: encoding face ${info.faceIndex}/${info.faceCount}...`;
+                  if (modalStatus) modalStatus.textContent = `Extracting 512-D ArcFace vector (${info.faceIndex}/${info.faceCount})`;
+                }
+              },
             });
+            for (const face of faces) {
+              extractedEmbeddings.push({
+                photo_index: i + 1,
+                embedding: face.embedding,
+                det_score: face.det_score,
+                blur_score: face.blur_score,
+                bbox: face.bbox,
+              });
+            }
+            const pct = Math.min(90, Math.max(20, Math.round(((i + 1) / totalPhotos) * 85)));
+            if (modalBar) modalBar.style.width = `${pct}%`;
+            if (modalPct) modalPct.textContent = `${pct}%`;
+            if (modalFraction) modalFraction.textContent = `${i + 1} of ${totalPhotos} photos`;
+            if (modalFaces) modalFaces.textContent = `${extractedEmbeddings.length} face(s) extracted locally`;
+            const bar = document.getElementById('scan-progress-bar');
+            const pctBadge = document.getElementById('scan-progress-percentage');
+            const fraction = document.getElementById('scan-progress-fraction');
+            if (bar) bar.style.width = `${pct}%`;
+            if (pctBadge) pctBadge.textContent = `${pct}%`;
+            if (fraction) fraction.textContent = `${i + 1} / ${totalPhotos} scanned`;
           }
-          const pct = Math.min(90, Math.max(15, Math.round(((i + 1) / totalPhotos) * 85)));
-          if (modalBar) modalBar.style.width = `${pct}%`;
-          if (modalPct) modalPct.textContent = `${pct}%`;
-          if (modalFraction) modalFraction.textContent = `${i + 1} of ${totalPhotos} photos`;
-          if (modalFaces) modalFaces.textContent = `${extractedEmbeddings.length} face(s) extracted locally`;
-          const bar = document.getElementById('scan-progress-bar');
-          const pctBadge = document.getElementById('scan-progress-percentage');
-          const fraction = document.getElementById('scan-progress-fraction');
-          if (bar) bar.style.width = `${pct}%`;
-          if (pctBadge) pctBadge.textContent = `${pct}%`;
-          if (fraction) fraction.textContent = `${i + 1} / ${totalPhotos} scanned`;
+        } catch (aiErr) {
+          if (modal) modal.classList.add('hidden');
+          console.error('Local AI inference error:', aiErr);
+          alert('Local AI Scan Error: ' + (aiErr && aiErr.message ? aiErr.message : String(aiErr)));
+          return;
         }
+
+        if (modalBar) modalBar.style.width = '92%';
+        if (modalPct) modalPct.textContent = '92%';
+        if (modalStatus) modalStatus.textContent = `Matching ${extractedEmbeddings.length} face(s) on server...`;
 
         const sessionSlot = document.getElementById('scan-session-slot')?.value || 'SESSION_1';
         const res = await authFetch(`${API_BASE}/attendance/process-photos/`, {
