@@ -6091,65 +6091,89 @@
     }
 
     async function preprocessImageFile(file) {
-      return new Promise((resolve) => {
-        try {
-          if (!file) return resolve(file);
-          // Check MIME type or filename extension (handles Samsung file picker where file.type is empty string)
-          const isImg = (file.type && file.type.startsWith('image/')) ||
-                        /\.(jpe?g|png|webp|heic|heif|bmp)$/i.test(file.name || '') ||
-                        (file.size && file.size > 0 && !file.name?.includes('.'));
-          if (!isImg) {
-            return resolve(file);
-          }
-          const reader = new FileReader();
-          reader.onload = (e) => {
-            const img = new Image();
-            img.onload = () => {
-              try {
-                // Optimal 1280px max dimension for InsightFace buffalo_l client-side processing
-                const maxDim = 1280;
-                let w = img.width;
-                let h = img.height;
-                if (w > maxDim || h > maxDim) {
-                  if (w > h) {
-                    h = Math.round((h * maxDim) / w);
-                    w = maxDim;
-                  } else {
-                    w = Math.round((w * maxDim) / h);
-                    h = maxDim;
-                  }
-                }
-                const canvas = document.createElement('canvas');
-                canvas.width = w;
-                canvas.height = h;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, w, h);
-                canvas.toBlob((blob) => {
-                  if (blob) {
-                    const cleanName = (file.name || 'classroom_photo').replace(/\.[^/.]+$/, "") + ".jpg";
-                    const cleanFile = new File([blob], cleanName, {
-                      type: 'image/jpeg',
-                      lastModified: Date.now()
-                    });
-                    resolve(cleanFile);
-                  } else {
-                    resolve(file);
-                  }
-                }, 'image/jpeg', 0.88);
-              } catch(err) {
-                console.warn('Canvas resize notice:', err);
+      try {
+        if (!file) return file;
+        // Check MIME type or filename extension (handles Samsung file picker where file.type is empty string)
+        const isImg = (file.type && file.type.startsWith('image/')) ||
+                      /\.(jpe?g|png|webp|heic|heif|bmp)$/i.test(file.name || '') ||
+                      (file.size && file.size > 0 && !file.name?.includes('.'));
+        if (!isImg) {
+          return file;
+        }
+        const maxDim = 1280;
+        const cleanName = (file.name || 'classroom_photo').replace(/\.[^/.]+$/, '') + '.jpg';
+
+        const encodeCanvasToJpeg = (drawTarget, srcW, srcH) => new Promise((resolve) => {
+          const canvas = document.createElement('canvas');
+          try {
+            let w = srcW;
+            let h = srcH;
+            if (w > maxDim || h > maxDim) {
+              if (w > h) {
+                h = Math.max(1, Math.round((h * maxDim) / w));
+                w = maxDim;
+              } else {
+                w = Math.max(1, Math.round((w * maxDim) / h));
+                h = maxDim;
+              }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(drawTarget, 0, 0, w, h);
+            canvas.toBlob((blob) => {
+              canvas.width = 0;
+              canvas.height = 0;
+              if (blob) {
+                resolve(new File([blob], cleanName, { type: 'image/jpeg', lastModified: Date.now() }));
+              } else {
                 resolve(file);
               }
-            };
-            img.onerror = () => resolve(file);
-            img.src = e.target.result;
-          };
-          reader.onerror = () => resolve(file);
-          reader.readAsDataURL(file);
-        } catch(e) {
-          resolve(file);
+            }, 'image/jpeg', 0.88);
+          } catch (err) {
+            canvas.width = 0;
+            canvas.height = 0;
+            console.warn('Canvas resize notice:', err);
+            resolve(file);
+          }
+        });
+
+        // Use createImageBitmap with subsampled decode to avoid 50MP OOM spikes on Samsung cameras
+        if (typeof createImageBitmap === 'function') {
+          let bmp = null;
+          try {
+            const opts = (file.size && file.size > 400 * 1024)
+              ? { imageOrientation: 'from-image', resizeWidth: maxDim, resizeQuality: 'medium' }
+              : { imageOrientation: 'from-image' };
+            bmp = await createImageBitmap(file, opts);
+            const resized = await encodeCanvasToJpeg(bmp, bmp.width, bmp.height);
+            return resized;
+          } catch (_) {
+            // Fall through to objectURL decode if resize options unsupported
+          } finally {
+            if (bmp && typeof bmp.close === 'function') bmp.close();
+          }
         }
-      });
+
+        // Fallback via ObjectURL (avoids base64 DataURL memory duplication)
+        return await new Promise((resolve) => {
+          const objUrl = URL.createObjectURL(file);
+          const img = new Image();
+          img.onload = async () => {
+            const out = await encodeCanvasToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+            img.src = '';
+            URL.revokeObjectURL(objUrl);
+            resolve(out);
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(objUrl);
+            resolve(file);
+          };
+          img.src = objUrl;
+        });
+      } catch (e) {
+        return file;
+      }
     }
 
     async function handleClassroomFiles(files) {

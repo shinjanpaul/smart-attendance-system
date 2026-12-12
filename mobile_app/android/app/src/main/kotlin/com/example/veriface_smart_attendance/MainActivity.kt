@@ -2,6 +2,7 @@ package com.example.veriface_smart_attendance
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -22,7 +23,6 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import io.flutter.embedding.android.FlutterActivity
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -31,7 +31,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-class MainActivity : FlutterActivity() {
+class MainActivity : Activity() {
     companion object {
         private var lastRenderCrashMs: Long = 0L
     }
@@ -42,6 +42,7 @@ class MainActivity : FlutterActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.NormalTheme)
         super.onCreate(savedInstanceState)
 
         // Request camera and storage permissions early on startup
@@ -90,49 +91,53 @@ class MainActivity : FlutterActivity() {
                 filePathCallback: ValueCallback<Array<Uri>>?,
                 fileChooserParams: FileChooserParams?
             ): Boolean {
-                fileUploadCallback?.onReceiveValue(null)
+                try {
+                    fileUploadCallback?.onReceiveValue(null)
+                } catch (_: Exception) {}
                 fileUploadCallback = filePathCallback
 
-                val acceptTypes = fileChooserParams?.acceptTypes
-                    ?.flatMap { it.split(",") }
-                    ?.map { it.trim() }
-                    ?.filter { it.isNotEmpty() }
-                    ?: emptyList()
-                val wantsNonImage = acceptTypes.any { !it.startsWith("image/") }
-                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                return try {
+                    val acceptTypes = fileChooserParams?.acceptTypes
+                        ?.flatMap { it.split(",") }
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?: emptyList()
+                    val wantsNonImage = acceptTypes.any { !it.startsWith("image/") }
+                    val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
 
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = if (wantsNonImage) "*/*" else "image/*"
-                    if (wantsNonImage) {
-                        val mimeTypes = mutableListOf<String>()
-                        acceptTypes.forEach { t ->
-                            when {
-                                t.contains("/") -> mimeTypes.add(t)
-                                t.equals(".pdf", ignoreCase = true) -> mimeTypes.add("application/pdf")
-                                t.equals(".doc", ignoreCase = true) -> mimeTypes.add("application/msword")
-                                t.equals(".docx", ignoreCase = true) -> mimeTypes.add("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        type = if (wantsNonImage) "*/*" else "image/*"
+                        if (wantsNonImage) {
+                            val mimeTypes = mutableListOf<String>()
+                            acceptTypes.forEach { t ->
+                                when {
+                                    t.contains("/") -> mimeTypes.add(t)
+                                    t.equals(".pdf", ignoreCase = true) -> mimeTypes.add("application/pdf")
+                                    t.equals(".doc", ignoreCase = true) -> mimeTypes.add("application/msword")
+                                    t.equals(".docx", ignoreCase = true) -> mimeTypes.add("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                                }
+                            }
+                            if (mimeTypes.isNotEmpty()) {
+                                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
                             }
                         }
-                        if (mimeTypes.isNotEmpty()) {
-                            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
-                        }
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
                     }
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
-                }
 
-                val chooserIntent = Intent(Intent.ACTION_CHOOSER).apply {
-                    putExtra(Intent.EXTRA_INTENT, intent)
-                    putExtra(Intent.EXTRA_TITLE, if (wantsNonImage) "Select File or Photo" else "Select Classroom Photos or Camera")
-                }
-
-                try {
+                    val chooserIntent = Intent.createChooser(
+                        intent,
+                        if (wantsNonImage) "Select File or Photo" else "Select Photo"
+                    )
                     startActivityForResult(chooserIntent, FILE_CHOOSER_REQUEST_CODE)
-                    return true
-                } catch (e: Exception) {
-                    fileUploadCallback?.onReceiveValue(null)
+                    true
+                } catch (_: Exception) {
+                    try {
+                        fileUploadCallback?.onReceiveValue(null)
+                    } catch (_: Exception) {}
                     fileUploadCallback = null
-                    return false
+                    false
                 }
             }
         }
@@ -338,22 +343,33 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
-            if (fileUploadCallback == null) return
+            val cb = fileUploadCallback ?: return
+            fileUploadCallback = null
 
             var results: Array<Uri>? = null
-            if (resultCode == RESULT_OK) {
-                if (data != null) {
+            try {
+                if (resultCode == RESULT_OK && data != null) {
                     val clipData = data.clipData
+                    val dataUri = data.data
                     val dataString = data.dataString
                     if (clipData != null && clipData.itemCount > 0) {
-                        results = Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
+                        val uris = mutableListOf<Uri>()
+                        for (i in 0 until clipData.itemCount) {
+                            clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+                        }
+                        if (uris.isNotEmpty()) results = uris.toTypedArray()
+                    } else if (dataUri != null) {
+                        results = arrayOf(dataUri)
                     } else if (dataString != null) {
                         results = arrayOf(Uri.parse(dataString))
                     }
                 }
+            } catch (_: Exception) {
+                results = null
             }
-            fileUploadCallback?.onReceiveValue(results)
-            fileUploadCallback = null
+            try {
+                cb.onReceiveValue(results)
+            } catch (_: Exception) {}
         }
     }
 
