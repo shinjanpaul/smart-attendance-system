@@ -1,4 +1,5 @@
-import cv2
+import json
+import hashlib
 import numpy as np
 from django.db.models import Q
 from rest_framework import viewsets, permissions, status
@@ -19,6 +20,7 @@ from .serializers import (
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from .ai_engine import (
+    CLIENT_SIDE_INFERENCE_ONLY,
     FACE_EMBEDDING_DIM,
     MATCH_MARGIN,
     MATCH_THRESHOLD,
@@ -37,10 +39,71 @@ from .ai_engine import (
     l2_normalize,
     match_face_to_students,
     match_face_to_students_detailed,
+    process_classroom_embeddings,
     process_classroom_photos,
     select_diverse_embeddings,
 )
 from .face_registry import get_local_registry
+
+
+def _parse_json_field(raw_val):
+    if raw_val is None or raw_val == '':
+        return None
+    if isinstance(raw_val, (list, dict)):
+        return raw_val
+    if isinstance(raw_val, str):
+        try:
+            return json.loads(raw_val)
+        except Exception:
+            return None
+    return None
+
+
+def _extract_client_face_items(request):
+    """
+    Parses client-extracted 512-D embeddings from `embeddings` or `embedding`.
+    Returns a list of normalized face dicts: [{'embedding': [...], 'photo_index': ..., 'det_score': ...}].
+    """
+    raw_items = _parse_json_field(request.data.get('embeddings'))
+    if raw_items is None:
+        single = _parse_json_field(request.data.get('embedding'))
+        if single is not None:
+            raw_items = [single]
+
+    if not isinstance(raw_items, list):
+        return []
+
+    parsed = []
+    for idx, item in enumerate(raw_items):
+        if isinstance(item, list):
+            normed = l2_normalize(item)
+            if normed is not None and normed.shape[0] == FACE_EMBEDDING_DIM:
+                parsed.append({
+                    'photo_index': idx + 1,
+                    'embedding': normed.tolist(),
+                    'det_score': 0.9,
+                    'blur_score': 100.0,
+                    'face_width': 112,
+                    'face_height': 112,
+                    'quality_score': 0.9,
+                    'image_sha256': hashlib.sha256(normed.tobytes()).hexdigest(),
+                    'source_path': f'browser_{idx}.json',
+                })
+        elif isinstance(item, dict):
+            normed = l2_normalize(item.get('embedding'))
+            if normed is not None and normed.shape[0] == FACE_EMBEDDING_DIM:
+                parsed.append({
+                    'photo_index': int(item.get('photo_index') or 1),
+                    'embedding': normed.tolist(),
+                    'det_score': float(item.get('det_score') or 0.9),
+                    'blur_score': float(item.get('blur_score') or 100.0),
+                    'face_width': int(item.get('face_width') or 112),
+                    'face_height': int(item.get('face_height') or 112),
+                    'quality_score': float(item.get('quality_score') or item.get('det_score') or 0.9),
+                    'image_sha256': str(item.get('image_sha256') or hashlib.sha256(normed.tobytes()).hexdigest()),
+                    'source_path': str(item.get('source_path') or f'browser_{idx}.json'),
+                })
+    return parsed
 
 
 class LoginRateThrottle(AnonRateThrottle):
@@ -127,9 +190,10 @@ class UserViewSet(viewsets.ModelViewSet):
     def student_biometric_login(self, request):
         roll_number = (request.data.get('roll_number') or '').strip()
         username = (request.data.get('username') or '').strip()
+        client_faces = _extract_client_face_items(request)
         photo = request.FILES.get('photo') or (request.FILES.getlist('photos')[:1] or [None])[0]
 
-        if (not roll_number and not username) or not photo:
+        if (not roll_number and not username) or (not client_faces and not photo):
             return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         student = None
@@ -155,15 +219,22 @@ class UserViewSet(viewsets.ModelViewSet):
         if not stored_vectors:
             return Response({'error': 'Biometric verification failed.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        img = decode_image_with_exif(photo.read(), max_dim=800)
-        if img is None:
-            return Response({'error': 'Biometric verification failed.', 'reason': 'invalid_image'}, status=status.HTTP_401_UNAUTHORIZED)
+        if client_faces:
+            probe_vec = client_faces[0]['embedding']
+        else:
+            if CLIENT_SIDE_INFERENCE_ONLY:
+                return Response(
+                    {'error': 'Browser face inference is required; please reload to initialize the model.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            img = decode_image_with_exif(photo.read(), max_dim=800)
+            if img is None:
+                return Response({'error': 'Biometric verification failed.', 'reason': 'invalid_image'}, status=status.HTTP_401_UNAUTHORIZED)
+            encs = generate_image_encodings(img, fast_mode=True)
+            if not encs:
+                return Response({'error': 'Biometric verification failed.', 'reason': 'no_face'}, status=status.HTTP_401_UNAUTHORIZED)
+            probe_vec = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
 
-        encs = generate_image_encodings(img, fast_mode=True)
-        if not encs:
-            return Response({'error': 'Biometric verification failed.', 'reason': 'no_face'}, status=status.HTTP_401_UNAUTHORIZED)
-
-        probe_vec = max(encs, key=lambda e: e[0][2] * e[0][3])[1]
         best_sim = cosine_similarity(probe_vec, [v.tolist() for v in stored_vectors])
 
         if best_sim < MATCH_THRESHOLD:
@@ -208,6 +279,38 @@ class UserViewSet(viewsets.ModelViewSet):
             reg.replace_student_embeddings(user.id, templates, expected_dim=FACE_EMBEDDING_DIM)
 
     @staticmethod
+    def _apply_student_face_embeddings(user, client_faces, photos=None, photo_source='upload'):
+        """Stores browser-extracted 512-D embeddings and optional profile avatar without running ML on server."""
+        if not client_faces:
+            return None
+
+        source = (photo_source or 'upload').strip().lower()
+        max_photos = 3 if source == 'camera' else 5
+        if len(client_faces) > max_photos:
+            mode_label = 'live camera snap mode' if source == 'camera' else 'file upload mode'
+            return Response(
+                {'error': f"Maximum {max_photos} face photos allowed in {mode_label}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        selected = select_diverse_embeddings(
+            client_faces,
+            max_count=MAX_EMBEDDINGS_PER_STUDENT,
+            dup_threshold=DUPLICATE_SIMILARITY_THRESHOLD,
+        )
+        if not selected:
+            return Response({'error': 'No valid 512-D embeddings received.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if photos:
+            pic = photos[-1]
+            if hasattr(pic, 'seek'):
+                pic.seek(0)
+            user.profile_picture = pic
+        user._pending_registry_templates = selected
+        user.face_embedding = [t['embedding'] for t in selected]
+        return None
+
+    @staticmethod
     def _apply_student_face_photos(user, photos, photo_source='upload'):
         """
         Extracts 512-D InsightFace (buffalo_l) multi-angle face embeddings and assigns profile_picture.
@@ -215,6 +318,11 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         if not photos:
             return None
+        if CLIENT_SIDE_INFERENCE_ONLY:
+            return Response(
+                {'error': 'Server-side AI inference is disabled to stay within 512MB RAM. Extract embeddings in the browser.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         source = (photo_source or 'upload').strip().lower()
         max_photos = 3 if source == 'camera' else 5
@@ -225,7 +333,6 @@ class UserViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        import hashlib
         candidate_templates = []
         best_pic_file = None
         last_rejection = 'No clear face detected in the provided photo(s).'
@@ -331,7 +438,11 @@ class UserViewSet(viewsets.ModelViewSet):
                 default_class = StudentClass.objects.filter(name__icontains='B.Tech IT').first()
                 user.student_class = default_class
 
-        photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
+        client_faces = _extract_client_face_items(request)
+        if client_faces:
+            photo_err = self._apply_student_face_embeddings(user, client_faces, photos=photos, photo_source=photo_source)
+        else:
+            photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
         if photo_err is not None:
             return photo_err
 
@@ -391,7 +502,11 @@ class UserViewSet(viewsets.ModelViewSet):
         if password and str(password).strip():
             user.set_password(str(password).strip())
 
-        photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
+        client_faces = _extract_client_face_items(request)
+        if client_faces:
+            photo_err = self._apply_student_face_embeddings(user, client_faces, photos=photos, photo_source=photo_source)
+        else:
+            photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
         if photo_err is not None:
             return photo_err
 
@@ -448,12 +563,48 @@ class UserViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Face biometrics can only be linked to STUDENT accounts.'}, status=status.HTTP_400_BAD_REQUEST)
 
         raw_embedding = request.data.get('embedding')
+        raw_embeddings = _parse_json_field(request.data.get('embeddings'))
         photos = request.FILES.getlist('photos') or request.FILES.getlist('photo')
+
+        if raw_embeddings and isinstance(raw_embeddings, list):
+            client_faces = _extract_client_face_items(request)
+            if not client_faces:
+                return Response({'error': f'Expected valid {FACE_EMBEDDING_DIM}-D InsightFace embeddings.'}, status=status.HTTP_400_BAD_REQUEST)
+            existing_vectors = _parse_embedding_bank(student.face_embedding)
+            candidates = [
+                {
+                    'embedding': v.tolist(),
+                    'quality_score': 0.8,
+                    'source_path': 'existing',
+                    'image_sha256': hashlib.sha256(v.tobytes()).hexdigest(),
+                }
+                for v in existing_vectors
+            ] + client_faces
+            selected = select_diverse_embeddings(
+                candidates,
+                max_count=MAX_EMBEDDINGS_PER_STUDENT,
+                dup_threshold=DUPLICATE_SIMILARITY_THRESHOLD,
+            )
+            student.face_embedding = [t['embedding'] for t in selected]
+            if photos:
+                pic = photos[-1]
+                if hasattr(pic, 'seek'):
+                    pic.seek(0)
+                student.profile_picture = pic
+            student.save()
+            self._sync_user_to_local_registry(student, selected)
+            return Response({
+                'message': f'InsightFace 512-D face embeddings registered for {student.username}!',
+                'student_id': student.id,
+                'has_registered_face': True,
+                'user': self.get_serializer(student).data,
+                'photos_processed': len(client_faces),
+                'angles_enrolled': len(selected)
+            }, status=status.HTTP_200_OK)
 
         if raw_embedding:
             try:
                 if isinstance(raw_embedding, str):
-                    import json
                     raw_embedding = json.loads(raw_embedding)
             except Exception:
                 return Response({'error': 'Invalid embedding format.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -465,7 +616,6 @@ class UserViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            import hashlib
             existing_vectors = _parse_embedding_bank(student.face_embedding)
             candidates = [
                 {
@@ -501,7 +651,12 @@ class UserViewSet(viewsets.ModelViewSet):
         if not photos:
             return Response({'error': 'No photo uploaded. Please provide photo file(s) or embedding.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        import hashlib
+        if CLIENT_SIDE_INFERENCE_ONLY:
+            return Response(
+                {'error': 'Server-side AI inference is disabled to stay within 512MB RAM. Extract embeddings in the browser.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         candidate_templates = []
         last_photo_file = None
         last_reason = 'No valid face detected in any of the uploaded registration photos.'
@@ -649,25 +804,34 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
         if err_resp is not None:
             return err_resp
 
+        client_faces = _extract_client_face_items(request)
         photo = request.FILES.get('photo') or (request.FILES.getlist('photos')[0] if request.FILES.getlist('photos') else None)
-        if not photo:
-            return Response({'error': 'A camera frame image is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not client_faces and not photo:
+            return Response({'error': 'A camera frame image or 512-D face embedding is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         students_qs = CustomUser.objects.filter(role='STUDENT', is_active=True)
         match_candidates = list(students_qs.filter(student_class_id=clean_class_id) if clean_class_id else students_qs)
 
-        img = decode_image_with_exif(photo.read(), max_dim=800)
-        if img is None:
-            return Response({'matched': False, 'faces_detected': 0, 'matches': [], 'message': 'Invalid image frame.'}, status=status.HTTP_200_OK)
+        if client_faces:
+            encs = [([0, 0, 112, 112], item['embedding']) for item in client_faces]
+        else:
+            if CLIENT_SIDE_INFERENCE_ONLY:
+                return Response(
+                    {'error': 'Browser face inference is required; please reload to initialize the model.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            img = decode_image_with_exif(photo.read(), max_dim=800)
+            if img is None:
+                return Response({'matched': False, 'faces_detected': 0, 'matches': [], 'message': 'Invalid image frame.'}, status=status.HTTP_200_OK)
 
-        encs = generate_image_encodings(img, fast_mode=True)
-        if not encs:
-            return Response({
-                'matched': False,
-                'faces_detected': 0,
-                'matches': [],
-                'message': 'No face in frame yet — ready for next student.',
-            }, status=status.HTTP_200_OK)
+            encs = generate_image_encodings(img, fast_mode=True)
+            if not encs:
+                return Response({
+                    'matched': False,
+                    'faces_detected': 0,
+                    'matches': [],
+                    'message': 'No face in frame yet — ready for next student.',
+                }, status=status.HTTP_200_OK)
 
         today = timezone.now().date()
         matches = []
@@ -737,13 +901,14 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='process-photos')
     def process_photos(self, request):
         try:
+            client_faces = _extract_client_face_items(request)
             photos = request.FILES.getlist('photos')
             clean_class_id, clean_subject_id, session_slot, err_resp = self._resolve_attendance_scope(request)
             if err_resp is not None:
                 return err_resp
 
-            if not photos:
-                return Response({'error': 'At least one photo file is required for AI attendance scanning.'}, status=status.HTTP_400_BAD_REQUEST)
+            if not client_faces and not photos:
+                return Response({'error': 'At least one photo file or extracted face embedding list is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
             # 1. Fetch class-scoped enrolled students (falling back to LocalFaceRegistry if DB unreachable)
             match_candidates = None
@@ -756,37 +921,56 @@ class AttendanceLogViewSet(viewsets.ModelViewSet):
             except Exception:
                 match_candidates = None
 
-            total_photos = len(photos)
+            if client_faces or request.data.get('embeddings') is not None:
+                try:
+                    total_photos = int(request.data.get('total_photos_processed') or max(1, max((f['photo_index'] for f in client_faces), default=1)))
+                except (ValueError, TypeError):
+                    total_photos = 1
+                draft_result = process_classroom_embeddings(
+                    client_faces,
+                    total_photos_processed=total_photos,
+                    class_students=match_candidates,
+                    class_id=clean_class_id,
+                )
+            else:
+                if CLIENT_SIDE_INFERENCE_ONLY:
+                    return Response(
+                        {'error': 'Server-side AI inference is disabled to stay within 512MB RAM. Extract embeddings in the browser.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                total_photos = len(photos)
 
-            # Broadcast live photo-by-photo progress via WebSockets
+                # Broadcast live photo-by-photo progress via WebSockets
+                channel_layer = get_channel_layer()
+                def ws_progress_callback(curr_idx, total_count, faces_in_frame):
+                    if channel_layer:
+                        pct = int((curr_idx / total_count) * 100)
+                        try:
+                            async_to_sync(channel_layer.group_send)(
+                                'attendance_updates',
+                                {
+                                    'type': 'scan_progress',
+                                    'current': curr_idx,
+                                    'total': total_count,
+                                    'percentage': pct,
+                                    'faces_detected': faces_in_frame,
+                                    'message': f"Scanning Photo {curr_idx}/{total_count} ({pct}% complete) — {faces_in_frame} face(s) analyzed"
+                                }
+                            )
+                        except Exception:
+                            pass
+                        import time
+                        time.sleep(0.15)
+
+                photo_bytes_list = [p.read() for p in photos]
+                draft_result = process_classroom_photos(
+                    photo_bytes_list,
+                    class_students=match_candidates,
+                    class_id=clean_class_id,
+                    progress_callback=ws_progress_callback
+                )
+
             channel_layer = get_channel_layer()
-            def ws_progress_callback(curr_idx, total_count, faces_in_frame):
-                if channel_layer:
-                    pct = int((curr_idx / total_count) * 100)
-                    try:
-                        async_to_sync(channel_layer.group_send)(
-                            'attendance_updates',
-                            {
-                                'type': 'scan_progress',
-                                'current': curr_idx,
-                                'total': total_count,
-                                'percentage': pct,
-                                'faces_detected': faces_in_frame,
-                                'message': f"Scanning Photo {curr_idx}/{total_count} ({pct}% complete) — {faces_in_frame} face(s) analyzed"
-                            }
-                        )
-                    except Exception:
-                        pass
-                    import time
-                    time.sleep(0.15)
-
-            photo_bytes_list = [p.read() for p in photos]
-            draft_result = process_classroom_photos(
-                photo_bytes_list,
-                class_students=match_candidates,
-                class_id=clean_class_id,
-                progress_callback=ws_progress_callback
-            )
 
             # Broadcast scan completion event
             if channel_layer:
@@ -1106,11 +1290,18 @@ def debug_engine(request):
 
     try:
         info["numpy_version"] = np.__version__
-        info["cv2_version"] = cv2.__version__
-        import insightface
-        import onnxruntime
-        info["insightface_version"] = getattr(insightface, '__version__', 'unknown')
-        info["onnxruntime_version"] = getattr(onnxruntime, '__version__', 'unknown')
+        try:
+            import cv2
+            info["cv2_version"] = cv2.__version__
+        except ImportError:
+            info["cv2_version"] = "not-installed (browser-only mode)"
+        try:
+            import insightface
+            import onnxruntime
+            info["insightface_version"] = getattr(insightface, '__version__', 'unknown')
+            info["onnxruntime_version"] = getattr(onnxruntime, '__version__', 'unknown')
+        except ImportError:
+            info["insightface_version"] = "browser-only (onnxruntime-web)"
     except Exception as e:
         info["lib_error"] = str(e)
 
@@ -1159,7 +1350,6 @@ def debug_face_trace(request):
     """
     Diagnostic endpoint tracing InsightFace (buffalo_l) detection on Ayush.jpeg at max_dim 1600 vs 800.
     """
-    import hashlib
     u = CustomUser.objects.filter(username="ayush_nyas").first()
     if not u:
         return JsonResponse({"error": "User ayush_nyas not found in database"}, status=404)

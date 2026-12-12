@@ -1,15 +1,42 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Header } from './components/Header';
-import { BottomNav, NavTab } from './components/BottomNav';
+import { BottomNav } from './components/BottomNav';
+import type { NavTab } from './components/BottomNav';
 import { LoginScreen } from './pages/LoginScreen';
 import { TeacherDashboard } from './pages/TeacherDashboard';
 import { TakeAttendanceScreen } from './pages/TakeAttendanceScreen';
 import { AttendanceReviewScreen } from './pages/AttendanceReviewScreen';
 import { HistoryScreen } from './pages/HistoryScreen';
 import { FaceRegistryScreen } from './pages/FaceRegistryScreen';
-import { DraftResult, Role } from './types/attendance';
+import type { DraftResult, Role } from './types/attendance';
+import { ensureInsightFaceReady } from './ai/insightfaceBrowser';
+import type { ModelLoadProgress } from './ai/insightfaceBrowser';
 
 export const App: React.FC = () => {
+  const isTestEnv = Boolean((import.meta as any).env?.VITEST);
+  const [modelReady, setModelReady] = useState<boolean>(isTestEnv);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [loadProgress, setLoadProgress] = useState<ModelLoadProgress>({
+    step: 'Checking Cache',
+    status: 'Preparing InsightFace buffalo_l in browser...',
+    loadedBytes: 0,
+    totalBytes: 191307687,
+    percent: 0,
+  });
+
+  const loadModel = () => {
+    setModelError(null);
+    ensureInsightFaceReady((p) => setLoadProgress(p))
+      .then(() => setModelReady(true))
+      .catch((err) => setModelError(err?.message || 'Failed to load InsightFace model'));
+  };
+
+  useEffect(() => {
+    if (!isTestEnv) {
+      loadModel();
+    }
+  }, [isTestEnv]);
+
   const [user, setUser] = useState<{ username: string; role: Role } | null>(null);
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
 
@@ -89,6 +116,38 @@ export const App: React.FC = () => {
       },
     ],
   });
+
+  if (!modelReady) {
+    const mbLoaded = (loadProgress.loadedBytes / (1024 * 1024)).toFixed(1);
+    const mbTotal = (loadProgress.totalBytes / (1024 * 1024)).toFixed(1);
+    return (
+      <div className="min-h-screen bg-surface flex items-center justify-center p-5">
+        <div className="w-full max-w-md bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-outline-variant/40 text-center space-y-4">
+          <div className="text-xs font-bold uppercase tracking-wider text-primary">Client-Side InsightFace • buffalo_l</div>
+          <h1 className="text-lg font-bold text-on-surface">Preparing Local Face AI Model</h1>
+          <p className="text-xs text-secondary">{modelError || loadProgress.status}</p>
+          <div className="w-full bg-surface-container-low rounded-2xl p-4 space-y-2">
+            <div className="flex justify-between text-xs font-semibold">
+              <span>{loadProgress.step}</span>
+              <span className="text-primary">{loadProgress.percent}%</span>
+            </div>
+            <div className="w-full bg-surface-container-highest rounded-full h-3 overflow-hidden">
+              <div className="bg-primary h-full rounded-full transition-all" style={{ width: `${loadProgress.percent}%` }} />
+            </div>
+            <div className="flex justify-between text-[11px] text-secondary">
+              <span>{mbLoaded} / {mbTotal} MB</span>
+              <span>Cached once in IndexedDB</span>
+            </div>
+          </div>
+          {modelError && (
+            <button onClick={loadModel} className="w-full py-2.5 rounded-xl bg-primary text-white text-xs font-bold">
+              Retry Model Download
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!user) {
     return <LoginScreen onLoginSuccess={(u) => setUser(u)} />;

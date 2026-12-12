@@ -18,17 +18,38 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-import cv2
 import numpy as np
-import onnxruntime as ort
-from PIL import Image, ImageOps
+
+# When True (e.g. Render 512MB free tier), the backend never loads ONNX/InsightFace/OpenCV into RAM
+# and expects 512-D embeddings extracted in the user's browser.
+CLIENT_SIDE_INFERENCE_ONLY = os.getenv("CLIENT_SIDE_INFERENCE_ONLY", "False").lower() in (
+    "true",
+    "1",
+    "t",
+    "yes",
+)
+
+if CLIENT_SIDE_INFERENCE_ONLY:
+    cv2 = None
+else:
+    try:
+        import cv2  # Optional on slim Render server when CLIENT_SIDE_INFERENCE_ONLY=True
+    except ImportError:
+        cv2 = None
 
 try:
-    import pillow_heif
+    from PIL import Image, ImageOps
+except ImportError:
+    Image = None
+    ImageOps = None
 
-    pillow_heif.register_heif_opener()
-except Exception:
-    pass
+if not CLIENT_SIDE_INFERENCE_ONLY:
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except Exception:
+        pass
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +118,9 @@ def select_execution_providers() -> List[str]:
     Selects the best supported ONNX Runtime execution provider on this host,
     always including CPUExecutionProvider as fallback.
     """
+    if CLIENT_SIDE_INFERENCE_ONLY:
+        return ["BrowserWebGPU/WASM"]
+    import onnxruntime as ort
     available = ort.get_available_providers()
     override = os.getenv("INSIGHTFACE_PROVIDERS", "").strip()
     if override:
@@ -122,8 +146,14 @@ def get_face_analysis():
     """
     Returns the process-wide singleton InsightFace FaceAnalysis (`buffalo_l`) instance.
     Loads directly from `~/.insightface/models/buffalo_l/` once cached.
+    Refuses to allocate ONNX sessions when CLIENT_SIDE_INFERENCE_ONLY=True.
     """
     global _face_app, _active_providers
+    if CLIENT_SIDE_INFERENCE_ONLY:
+        raise RuntimeError(
+            "Server-side ONNX inference is disabled (CLIENT_SIDE_INFERENCE_ONLY=True). "
+            "Extract 512-D buffalo_l embeddings in the browser."
+        )
     with _app_lock:
         if _face_app is not None:
             return _face_app
@@ -177,19 +207,32 @@ def get_face_analysis():
 
 def get_engine_diagnostics() -> Dict[str, Any]:
     """Returns non-sensitive engine configuration and status metadata."""
-    cache_info = verify_model_cache(allow_download=False) if get_model_dir().exists() else {
-        "model_name": FACE_MODEL_NAME,
-        "model_dir": str(get_model_dir()),
-        "cached": False,
-        "onnx_files": [],
-        "missing_required": list(REQUIRED_MODEL_FILES),
-    }
+    if CLIENT_SIDE_INFERENCE_ONLY:
+        avail_providers = ["onnxruntime-web (browser)"]
+    else:
+        try:
+            import onnxruntime as ort
+            avail_providers = ort.get_available_providers()
+        except ImportError:
+            avail_providers = []
+    cache_info = (
+        verify_model_cache(allow_download=False)
+        if (not CLIENT_SIDE_INFERENCE_ONLY and get_model_dir().exists())
+        else {
+            "model_name": FACE_MODEL_NAME,
+            "model_dir": str(get_model_dir()),
+            "cached": False,
+            "onnx_files": [],
+            "missing_required": list(REQUIRED_MODEL_FILES),
+        }
+    )
     return {
-        "engine": "insightface",
+        "engine": "insightface-browser" if CLIENT_SIDE_INFERENCE_ONLY else "insightface",
+        "client_side_inference_only": CLIENT_SIDE_INFERENCE_ONLY,
         "model_name": FACE_MODEL_NAME,
         "embedding_dim": FACE_EMBEDDING_DIM,
         "model_cache": cache_info,
-        "available_providers": ort.get_available_providers(),
+        "available_providers": avail_providers,
         "active_providers": list(_active_providers) if _active_providers else select_execution_providers(),
         "det_size": [FACE_DET_SIZE, FACE_DET_SIZE],
         "det_threshold": FACE_DETECTION_THRESHOLD,
@@ -940,6 +983,136 @@ def _extract_student_info(st: Any) -> Dict[str, Any]:
         "roll_number": st.roll_number,
         "has_registered_face": has_512,
         "profile_picture": pic_url,
+    }
+
+
+def process_classroom_embeddings(
+    face_items: Sequence[Dict[str, Any]],
+    total_photos_processed: int = 1,
+    class_students: Optional[Sequence[Any]] = None,
+    threshold: Optional[float] = None,
+    margin: Optional[float] = None,
+    class_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Matches browser-extracted 512-D InsightFace (buffalo_l) embeddings against enrolled
+    students using lightweight NumPy cosine similarity + margin rejection.
+    Uses virtually zero RAM on the server (no ONNX model or image decoding).
+    """
+    present_student_ids = set()
+    match_details: List[Dict[str, Any]] = []
+    unmatched_faces_count = 0
+    ambiguous_faces_count = 0
+
+    roster_records = _build_student_records_for_matching(class_students=class_students, class_id=class_id)
+    roster_objects = [r["obj"] for r in roster_records]
+
+    valid_faces: List[Dict[str, Any]] = []
+    for item in face_items or []:
+        if not isinstance(item, dict):
+            continue
+        normed = l2_normalize(item.get("embedding"))
+        if normed is None or normed.shape[0] != FACE_EMBEDDING_DIM:
+            continue
+        valid_faces.append(
+            {
+                "photo_index": int(item.get("photo_index") or 1),
+                "embedding": normed.tolist(),
+                "det_score": float(item.get("det_score") or 0.9),
+            }
+        )
+
+    for face_info in valid_faces:
+        embedding = face_info["embedding"]
+        res = match_face_to_students_detailed(
+            embedding,
+            class_students=class_students,
+            class_id=class_id,
+            threshold=threshold,
+            margin=margin,
+        )
+
+        matched_student = res["matched_student"]
+        closest_st = res["closest_student"]
+
+        if res["status"] == "MATCHED" and matched_student is not None:
+            st_id = matched_student["id"] if isinstance(matched_student, dict) else matched_student.id
+            st_name = (
+                matched_student.get("name") or matched_student.get("username")
+                if isinstance(matched_student, dict)
+                else (f"{matched_student.first_name} {matched_student.last_name}".strip() or matched_student.username)
+            )
+            st_roll = matched_student.get("roll_number") if isinstance(matched_student, dict) else matched_student.roll_number
+            present_student_ids.add(st_id)
+            match_details.append(
+                {
+                    "photo_index": face_info["photo_index"],
+                    "status": "MATCHED",
+                    "student_id": st_id,
+                    "student_name": st_name,
+                    "roll_number": st_roll,
+                    "similarity": res["similarity"],
+                    "distance": res["distance"],
+                    "confidence": res["confidence"],
+                    "margin": res["margin"],
+                    "det_score": face_info["det_score"],
+                    "candidate_scores": res["candidate_scores"],
+                    "embedding": embedding,
+                }
+            )
+        else:
+            unmatched_faces_count += 1
+            if res["status"] == "AMBIGUOUS":
+                ambiguous_faces_count += 1
+            if closest_st is not None:
+                closest_name = (
+                    closest_st.get("name") or closest_st.get("username")
+                    if isinstance(closest_st, dict)
+                    else (f"{closest_st.first_name} {closest_st.last_name}".strip() or closest_st.username)
+                )
+                closest_id = closest_st["id"] if isinstance(closest_st, dict) else closest_st.id
+            else:
+                closest_name = "None"
+                closest_id = None
+
+            match_details.append(
+                {
+                    "photo_index": face_info["photo_index"],
+                    "status": res["status"],
+                    "student_id": None,
+                    "student_name": "Ambiguous Face" if res["status"] == "AMBIGUOUS" else "Unknown Face",
+                    "roll_number": None,
+                    "similarity": res["similarity"],
+                    "distance": res["distance"],
+                    "closest_candidate": closest_name,
+                    "closest_candidate_id": closest_id,
+                    "confidence": 0.0,
+                    "margin": res["margin"],
+                    "det_score": face_info["det_score"],
+                    "candidate_scores": res["candidate_scores"],
+                    "embedding": embedding,
+                }
+            )
+
+    present_students = []
+    absent_students = []
+    for st in roster_objects:
+        st_info = _extract_student_info(st)
+        if st_info["id"] in present_student_ids:
+            present_students.append(st_info)
+        else:
+            absent_students.append(st_info)
+
+    return {
+        "total_photos_processed": int(total_photos_processed),
+        "total_faces_detected": len(valid_faces),
+        "unmatched_faces_count": unmatched_faces_count,
+        "ambiguous_faces_count": ambiguous_faces_count,
+        "present_count": len(present_students),
+        "absent_count": len(absent_students),
+        "present_students": present_students,
+        "absent_students": absent_students,
+        "match_details": match_details,
     }
 
 

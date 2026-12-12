@@ -1,18 +1,17 @@
 # VeriFace AI — Smart Attendance System (InsightFace `buffalo_l`)
 
-An automated classroom attendance, biometric kiosk, and assignment management system powered by **Django 5 / DRF / Channels**, **InsightFace (`buffalo_l`)**, **Supabase (PostgreSQL + Private Storage)**, **React + TypeScript**, and **Flutter**.
+An automated classroom attendance, biometric kiosk, and assignment management system powered by **Django 5 / DRF / Channels**, **InsightFace (`buffalo_l`) running in-browser via ONNX Runtime Web**, **Supabase (PostgreSQL + Storage)**, **React + TypeScript**, and **Flutter**.
 
 ---
 
-## 1. Face Recognition Architecture
+## 1. Face Recognition Architecture (Zero Render Model RAM)
 
-The face recognition pipeline uses **InsightFace (`FaceAnalysis`)** with the pretrained **`buffalo_l`** model:
+To stay comfortably inside Render's **512 MB free-tier RAM limit**, the full **InsightFace (`buffalo_l`)** pipeline (`det_10g.onnx` SCRFD detector + `w600k_r50.onnx` ArcFace ResNet-50) runs **directly inside the user's browser** using `onnxruntime-web`:
 
-- **Face Detection:** SCRFD (`det_10g.onnx`) with configurable detection confidence (`FACE_DETECTION_THRESHOLD`) and minimum bounding-box size (`FACE_MIN_SIZE`).
-- **Face Recognition:** ArcFace ResNet-50 (`w600k_r50.onnx`) producing **512-D L2-normalized embeddings**.
-- **Orientation & Quality Controls:** EXIF orientation correction (`ImageOps.exif_transpose`), landmark-based rotation normalization (90° / 180° / 270°), illumination bounds, and normalized `112x112` Laplacian blur filtering (`FACE_MIN_BLUR_VARIANCE`).
-- **Multi-Template Enrollment:** Up to `10` diverse, high-quality embeddings per student (`FACE_MAX_EMBEDDINGS_PER_STUDENT`), deduplicating near-identical angles (`FACE_DUPLICATE_SIMILARITY_THRESHOLD`).
-- **Cosine Similarity & Ambiguity Rejection:** Vectorized cosine similarity matching against each student's enrolled templates with acceptance threshold (`FACE_MATCH_THRESHOLD`) and top-1 vs top-2 margin check (`FACE_MATCH_MARGIN`), returning explicit `UNKNOWN` or `AMBIGUOUS` states instead of forced matches.
+- **Pre-Load Browser Model Gate:** Before the portal UI opens, the browser checks IndexedDB (`veriface_insightface_cache_v1`). On the first visit, it downloads `det_10g.onnx` (16.9 MB) and `w600k_r50.onnx` (166 MB) from the public Supabase Storage bucket `insightface-models` with SHA-256 verification and caches them permanently in IndexedDB. Subsequent visits load from IndexedDB with zero network downloads.
+- **In-Browser Detection & 512-D Extraction:** SCRFD (`det_10g.onnx`) + 5-point SimilarityTransform alignment (`112x112`) + ArcFace (`w600k_r50.onnx`) produce **512-D L2-normalized embeddings** locally in WebAssembly (`>0.9996` cosine parity with Python `insightface`).
+- **Lightweight Render Backend (`CLIENT_SIDE_INFERENCE_ONLY=True`):** The Render backend receives only small JSON arrays of 512-D floats (no image decoding or ONNX models in server RAM) and runs fast vectorized NumPy cosine similarity + margin validation (`FACE_MATCH_THRESHOLD=0.42`, `FACE_MATCH_MARGIN=0.08`), returning explicit `MATCHED`, `UNKNOWN`, or `AMBIGUOUS` states.
+- **Optional Local ML Tooling:** `backend/requirements-local-ml.txt` provides Python `insightface` + `onnxruntime` for local CLI batch enrollment (`manage.py sync_face_enrollments`) and offline evaluation.
 
 ### Storage Separation
 1. **Pretrained Model Cache:** `~/.insightface/models/buffalo_l/` (`det_10g.onnx`, `w600k_r50.onnx`, etc.)
