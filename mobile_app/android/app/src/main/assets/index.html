@@ -35,9 +35,14 @@
             "on-primary-container": "#dad7ff",
             "primary-fixed": "#e2dfff",
             "on-primary-fixed-variant": "#3323cc",
+            "tertiary": "#004598",
+            "tertiary-fixed": "#d8e2ff",
             "secondary": "#545f73",
+            "secondary-fixed": "#d8e3fb",
             "secondary-container": "#d5e0f8",
             "on-secondary-container": "#586377",
+            "background": "#f8f9ff",
+            "on-background": "#0b1c30",
             "surface-container-lowest": "#ffffff",
             "surface-container-low": "#eff4ff",
             "surface-container": "#e5eeff",
@@ -207,26 +212,37 @@
     </div>
   </div>
 
-  <!-- SCREEN 1: LOGIN -->
-  <section id="screen-login" class="screen flex flex-col items-center justify-center min-h-screen p-4 pt-20 pb-20">
-    <div class="w-full max-w-md bg-surface-container-lowest rounded-2xl p-6 shadow-sm border border-outline-variant/30 flex flex-col gap-5">
-      <div class="text-center flex flex-col items-center">
-        <div class="w-16 h-16 rounded-2xl bg-primary-fixed flex items-center justify-center text-primary mb-2 shadow-inner">
-          <span class="material-symbols-outlined text-[36px]">face</span>
+  <!-- SCREEN 1: LOGIN (LANDING PAGE) -->
+  <section id="screen-login" class="screen flex flex-col items-center justify-start min-h-screen px-4 pt-20 pb-24">
+    <div class="w-full max-w-md mx-auto flex flex-col gap-5">
+      <!-- Hero Banner -->
+      <div class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-primary-container to-tertiary text-on-primary p-5 shadow-md flex flex-col items-start">
+        <div class="inline-flex items-center gap-1.5 bg-surface-container-lowest/15 backdrop-blur-md text-on-primary px-3 py-1 rounded-full mb-3 border border-on-primary/20">
+          <span class="material-symbols-outlined text-[15px]" style="font-variation-settings: 'FILL' 1;">verified_user</span>
+          <span class="text-[11px] font-semibold tracking-wide">Biometric Verification Active</span>
         </div>
-        <h1 class="font-bold text-2xl text-on-surface">VeriFace</h1>
-        <p class="text-xs text-secondary mt-1">Smart Attendance with InsightFace buffalo_l (512-D)</p>
+        <div class="flex items-center justify-between w-full gap-2">
+          <div>
+            <p class="text-[11px] font-semibold text-on-primary-container uppercase tracking-wider mb-0.5">Campus Portal • Smart Attendance</p>
+            <h1 class="font-headline-md font-bold text-3xl text-on-primary tracking-tight">VeriFace</h1>
+          </div>
+          <div class="w-11 h-11 rounded-xl bg-surface-container-lowest/15 border border-on-primary/20 flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined text-[24px] text-on-primary">school</span>
+          </div>
+        </div>
+        <p class="text-xs text-on-primary-container mt-1.5">InsightFace buffalo_l (512-D) • Institutional Identity</p>
       </div>
 
-      <div class="grid grid-cols-3 p-1 bg-surface-container rounded-xl text-xs font-semibold">
-        <button id="login-role-teacher" onclick="setLoginRole('teacher')" class="py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center">
+      <!-- Role Selector -->
+      <div id="role-selector" class="bg-surface-container-low p-1 rounded-xl grid grid-cols-3 gap-1 border border-outline-variant/30 text-xs">
+        <button id="login-role-teacher" onclick="setLoginRole('teacher')" type="button" class="bg-surface-container-lowest text-primary shadow-sm rounded-lg py-2.5 px-2 font-semibold transition-all duration-200 flex items-center justify-center gap-1">
           Teacher
         </button>
-        <button id="login-role-student" onclick="setLoginRole('student')" class="py-2.5 rounded-lg text-secondary text-center">
+        <button id="login-role-student" onclick="setLoginRole('student')" type="button" class="text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1">
           Student
         </button>
-        <button id="login-role-admin" onclick="setLoginRole('admin')" class="py-2.5 rounded-lg text-secondary text-center flex items-center justify-center gap-1">
-          <span class="material-symbols-outlined text-[15px]">admin_panel_settings</span>
+        <button id="login-role-admin" onclick="setLoginRole('admin')" type="button" class="text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1">
+          <span class="material-symbols-outlined text-[16px]">shield</span>
           <span>Admin</span>
         </button>
       </div>
@@ -238,78 +254,73 @@
       </div>
 
       <!-- TEACHER LOGIN SECTION (Password Required from Django Admin) -->
-      <div id="section-teacher-login" class="flex flex-col gap-3">
-        <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-semibold text-secondary uppercase tracking-wider">Select Faculty Account</span>
-            <span id="faculty-fetch-status" class="text-[10px] text-primary font-medium">Loading live professors...</span>
+      <div id="section-teacher-login" class="flex flex-col gap-4">
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <h2 class="text-xs font-semibold text-on-surface">Select Faculty Account</h2>
+            <span id="faculty-fetch-status" class="text-[11px] font-semibold text-primary bg-primary-fixed/50 px-2.5 py-0.5 rounded-full">5 Live Professors in DB</span>
           </div>
-          <div id="preset-teachers-grid" class="grid grid-cols-2 gap-2 text-xs">
-            <button onclick="fillLogin('prof_sudipta', 'teacher')" class="p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left border-2 border-primary ring-2 ring-primary/10">
-              <div class="font-bold text-on-surface truncate">Prof. Sudipta Bhadra</div>
-              <div class="text-[10px] text-secondary truncate">Info Technology</div>
-            </button>
-            <button onclick="fillLogin('prof_ananya', 'teacher')" class="p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left border border-outline-variant/30">
-              <div class="font-bold text-on-surface truncate">Prof. Ananya Mukherjee</div>
-              <div class="text-[10px] text-secondary truncate">Info Technology</div>
-            </button>
-            <button onclick="fillLogin('prof_rajesh', 'teacher')" class="p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left border border-outline-variant/30">
-              <div class="font-bold text-on-surface truncate">Prof. Rajesh Sharma</div>
-              <div class="text-[10px] text-secondary truncate">AI &amp; Data Science</div>
-            </button>
-            <button onclick="fillLogin('prof_debashis', 'teacher')" class="p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left border border-outline-variant/30">
-              <div class="font-bold text-on-surface truncate">Prof. Debashis Roy</div>
-              <div class="text-[10px] text-secondary truncate">Comp Science</div>
-            </button>
+          <div id="preset-teachers-grid" class="grid grid-cols-2 gap-3">
+            <!-- Populated dynamically by renderTeachersList() -->
           </div>
         </div>
 
-        <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-semibold text-secondary">Faculty Username</label>
-          <input id="teacher-login-username" type="text" value="prof_sudipta" oninput="document.getElementById('login-input').value = this.value" placeholder="Enter faculty username" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30"/>
-        </div>
+        <form class="bg-surface-container-lowest rounded-xl p-4 shadow-sm border border-outline-variant/50 flex flex-col gap-3.5" onsubmit="event.preventDefault(); performLogin();">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-xs font-semibold text-on-surface" for="teacher-login-username">Faculty Username</label>
+            <div class="relative flex items-center">
+              <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none">person</span>
+              <input id="teacher-login-username" type="text" value="prof_sudipta" oninput="document.getElementById('login-input').value = this.value" placeholder="Enter faculty username" class="w-full pl-9 pr-3 py-2.5 bg-surface-container-low/50 border border-outline-variant rounded-lg text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary transition-all"/>
+            </div>
+          </div>
 
-        <div class="flex flex-col gap-1.5">
-          <div class="flex justify-between items-center">
-            <label class="text-xs font-semibold text-secondary">Faculty Password</label>
-            <span class="text-[10px] text-primary font-semibold">Assigned in Django Admin</span>
+          <div class="flex flex-col gap-1.5">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-semibold text-on-surface" for="login-password">Faculty Password</label>
+              <span class="text-[11px] font-semibold text-primary">Assigned in Django Admin</span>
+            </div>
+            <div class="relative flex items-center">
+              <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none">lock</span>
+              <input id="login-password" type="password" placeholder="Enter faculty password" class="w-full pl-9 pr-10 py-2.5 bg-surface-container-low/50 border border-outline-variant rounded-lg text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary transition-all"/>
+              <button type="button" onclick="togglePasswordVisibility()" aria-label="Toggle password visibility" class="absolute right-2.5 p-1 text-on-surface-variant hover:text-on-surface rounded-md transition-colors">
+                <span id="pwd-toggle-icon" class="material-symbols-outlined text-[18px]">visibility</span>
+              </button>
+            </div>
           </div>
-          <div class="relative">
-            <input id="login-password" type="password" placeholder="Enter faculty password" class="w-full p-3 pr-10 bg-surface-container-low rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30"/>
-            <button type="button" onclick="togglePasswordVisibility()" class="absolute right-3 top-2.5 text-secondary hover:text-on-surface">
-              <span id="pwd-toggle-icon" class="material-symbols-outlined text-[18px]">visibility</span>
-            </button>
+
+          <div class="flex items-center gap-2 bg-surface-container-low/70 rounded-lg px-3 py-2">
+            <span class="material-symbols-outlined text-[16px] text-primary shrink-0">shield</span>
+            <p class="text-xs text-on-surface-variant">Enter your administrator-assigned faculty password.</p>
           </div>
-          <div class="text-[10px] text-secondary flex items-center gap-1">
-            <span class="material-symbols-outlined text-[14px] text-primary">security</span>
-            <span>Enter your administrator-assigned faculty password.</span>
-          </div>
-        </div>
+        </form>
       </div>
 
       <!-- STUDENT PORTAL SECTION (Roll Number + Continuous Kiosk Face Verification) -->
-      <div id="section-student-login" class="hidden flex flex-col gap-3">
+      <div id="section-student-login" class="hidden bg-surface-container-lowest rounded-xl p-4 shadow-sm border border-outline-variant/50 flex flex-col gap-3">
         <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-semibold text-secondary">Student Roll Number</label>
-          <input id="student-login-roll" type="text" oninput="handleStudentRollInput()" placeholder="e.g. IT202601 or IT2354016" class="w-full p-3 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30 text-on-surface uppercase" />
+          <label class="text-xs font-semibold text-on-surface" for="student-login-roll">Student Roll Number</label>
+          <div class="relative flex items-center">
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none">badge</span>
+            <input id="student-login-roll" type="text" oninput="handleStudentRollInput()" placeholder="e.g. IT202601 or IT2354016" class="w-full pl-9 pr-3 py-2.5 bg-surface-container-low/50 rounded-lg text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-primary border border-outline-variant text-on-surface uppercase" />
+          </div>
         </div>
 
         <div class="flex flex-col gap-2">
           <div class="flex items-center justify-between flex-wrap gap-1">
-            <label class="text-xs font-semibold text-secondary flex items-center gap-1">
+            <label class="text-xs font-semibold text-on-surface flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
               <span>Auto-Kiosk Face Verification</span>
             </label>
             <div class="flex items-center gap-1">
-              <button type="button" onclick="toggleStudentLoginKioskPause()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold text-amber-700 flex items-center gap-0.5">
+              <button type="button" onclick="toggleStudentLoginKioskPause()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[10px] font-semibold text-amber-700 flex items-center gap-0.5">
                 <span class="material-symbols-outlined text-[12px]">pause_circle</span>
                 <span id="student-login-kiosk-pause-label">Pause</span>
               </button>
-              <button type="button" onclick="switchStudentLoginCamera()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold text-primary flex items-center gap-1">
+              <button type="button" onclick="switchStudentLoginCamera()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[10px] font-semibold text-primary flex items-center gap-1">
                 <span class="material-symbols-outlined text-[13px]">cameraswitch</span>
                 <span id="student-login-cam-facing-label">Front Camera</span>
               </button>
-              <button type="button" onclick="toggleStudentLoginCamera()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold text-secondary">
+              <button type="button" onclick="toggleStudentLoginCamera()" class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[10px] font-semibold text-secondary">
                 <span id="student-login-cam-toggle-label">Restart</span>
               </button>
             </div>
@@ -337,15 +348,15 @@
             </button>
           </div>
 
-          <div class="text-[10px] text-secondary flex items-center gap-1">
-            <span class="material-symbols-outlined text-[14px] text-primary">verified_user</span>
-            <span>Hands-free kiosk mode automatically keeps scanning until your face matches — logs in without any OK button.</span>
+          <div class="text-xs text-on-surface-variant flex items-center gap-1.5 bg-surface-container-low/70 rounded-lg px-3 py-2">
+            <span class="material-symbols-outlined text-[16px] text-primary shrink-0">verified_user</span>
+            <span>Hands-free kiosk mode scans automatically until your face matches.</span>
           </div>
         </div>
       </div>
 
       <!-- ADMIN LOGIN SECTION (Master Password Required) -->
-      <div id="section-admin-login" class="hidden flex flex-col gap-3">
+      <form id="section-admin-login" class="hidden bg-surface-container-lowest rounded-xl p-4 shadow-sm border border-outline-variant/50 flex flex-col gap-3.5" onsubmit="event.preventDefault(); performLogin();">
         <div class="p-3 rounded-xl bg-primary/10 border border-primary/20 text-xs text-on-surface flex items-start gap-2.5">
           <span class="material-symbols-outlined text-primary text-[20px] shrink-0 mt-0.5">security</span>
           <div>
@@ -355,33 +366,35 @@
         </div>
 
         <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-semibold text-secondary">Admin Username</label>
-          <div class="relative">
-            <input id="admin-login-username" type="text" value="admin" placeholder="Admin username" class="w-full p-3 pr-10 bg-surface-container-low rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30 text-on-surface" />
-            <span class="material-symbols-outlined absolute right-3 top-3 text-[18px] text-secondary">shield_person</span>
+          <label class="text-xs font-semibold text-on-surface" for="admin-login-username">Admin Username</label>
+          <div class="relative flex items-center">
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none">shield_person</span>
+            <input id="admin-login-username" type="text" value="admin" placeholder="Admin username" class="w-full pl-9 pr-3 py-2.5 bg-surface-container-low/50 rounded-lg text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-primary border border-outline-variant text-on-surface" />
           </div>
         </div>
 
         <div class="flex flex-col gap-1.5">
           <div class="flex justify-between items-center">
-            <label class="text-xs font-semibold text-secondary">Admin Master Password</label>
-            <span class="text-[10px] text-primary font-semibold">Protected Role</span>
+            <label class="text-xs font-semibold text-on-surface" for="admin-login-password">Admin Master Password</label>
+            <span class="text-[11px] text-primary font-semibold">Protected Role</span>
           </div>
-          <div class="relative">
-            <input id="admin-login-password" type="password" value="" placeholder="Enter admin password" class="w-full p-3 pr-10 bg-surface-container-low rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 border border-outline-variant/30" />
-            <button type="button" onclick="toggleAdminPasswordVisibility()" class="absolute right-3 top-2.5 text-secondary hover:text-on-surface">
+          <div class="relative flex items-center">
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none">lock</span>
+            <input id="admin-login-password" type="password" value="" placeholder="Enter admin password" class="w-full pl-9 pr-10 py-2.5 bg-surface-container-low/50 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary border border-outline-variant text-on-surface" />
+            <button type="button" onclick="toggleAdminPasswordVisibility()" class="absolute right-2.5 p-1 text-on-surface-variant hover:text-on-surface rounded-md">
               <span id="admin-pwd-toggle-icon" class="material-symbols-outlined text-[18px]">visibility</span>
             </button>
           </div>
         </div>
-      </div>
+      </form>
 
       <!-- Hidden input tracking selected username -->
       <input id="login-input" type="hidden" value="prof_sudipta" />
 
-      <button id="btn-portal-submit" onclick="performLogin()" class="w-full py-3.5 rounded-xl bg-primary text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-md hover:bg-primary-container active:scale-95 transition-all">
-        <span id="btn-portal-text">Login to Faculty Portal</span>
+      <button id="btn-portal-submit" onclick="performLogin()" type="button" class="w-full bg-primary-container hover:bg-primary text-on-primary text-sm font-semibold py-3.5 px-4 rounded-xl shadow-md flex items-center justify-center gap-2 active:scale-95 transition-all duration-200">
         <span id="btn-portal-icon" class="material-symbols-outlined text-[18px]">lock</span>
+        <span id="btn-portal-text">Login to Faculty Portal</span>
+        <span class="material-symbols-outlined text-[18px]">arrow_forward</span>
       </button>
     </div>
   </section>
@@ -4459,22 +4472,70 @@
       }
     }
 
+    function _getFacultyCardAccent(dept, isSelected, isWide) {
+      const d = (dept || '').toLowerCase();
+      if (d.includes('ai')) {
+        return {
+          border: 'border-l-tertiary/70',
+          badgeBg: isSelected ? 'bg-primary text-on-primary' : 'bg-tertiary-fixed text-tertiary',
+        };
+      }
+      if (d.includes('computer') || isWide) {
+        return {
+          border: 'border-l-secondary/70',
+          badgeBg: isSelected ? 'bg-primary text-on-primary' : 'bg-secondary-fixed text-secondary',
+        };
+      }
+      return {
+        border: isSelected ? 'border-l-primary' : 'border-l-primary/60',
+        badgeBg: isSelected ? 'bg-primary text-on-primary' : 'bg-primary-fixed text-primary',
+      };
+    }
+
     function renderTeachersList() {
       const grid = document.getElementById('preset-teachers-grid');
       if (!grid || !state.teachers.length) return;
 
       grid.innerHTML = '';
+      const total = state.teachers.length;
       state.teachers.forEach((t, idx) => {
         const btn = document.createElement('button');
+        btn.type = 'button';
         const isSelected = (!state.currentTeacher && idx === 0) || (state.currentTeacher?.username === t.username);
         if (isSelected && !state.currentTeacher) state.currentTeacher = t;
 
-        btn.className = `p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left transition-all ${isSelected ? 'border-2 border-primary ring-2 ring-primary/10' : 'border border-outline-variant/30'}`;
+        const isWide = (total % 2 === 1) && (idx === total - 1);
+        const initials = `${(t.first_name || 'P')[0] || 'P'}${(t.last_name || 'F')[0] || ''}`.toUpperCase();
+        const accent = _getFacultyCardAccent(t.department, isSelected, isWide);
+
+        btn.className = isWide
+          ? `faculty-card col-span-2 text-left rounded-xl p-3 border border-l-4 ${accent.border} shadow-sm transition-all duration-200 flex items-center justify-between gap-3 relative ${isSelected ? 'bg-primary-fixed/30 border-primary ring-2 ring-primary/20' : 'bg-surface-container-lowest border-outline-variant/60 hover:border-primary/50'}`
+          : `faculty-card text-left rounded-xl p-3 border border-l-4 ${accent.border} shadow-sm transition-all duration-200 flex flex-col justify-between gap-2.5 relative ${isSelected ? 'bg-primary-fixed/30 border-primary ring-2 ring-primary/20' : 'bg-surface-container-lowest border-outline-variant/60 hover:border-primary/50'}`;
+
         btn.onclick = () => selectTeacher(t, btn);
-        btn.innerHTML = `
-          <div class="font-bold text-on-surface truncate">Prof. ${t.first_name} ${t.last_name}</div>
-          <div class="text-[10px] text-secondary truncate">${t.department}</div>
-        `;
+        if (isWide) {
+          btn.innerHTML = `
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="faculty-initials w-8 h-8 rounded-full ${accent.badgeBg} font-bold text-[11px] flex items-center justify-center shrink-0">${_esc(initials)}</span>
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <span class="font-semibold text-xs text-on-surface truncate">Prof. ${_esc(t.first_name)} ${_esc(t.last_name)}</span>
+                <span class="text-[11px] text-on-surface-variant truncate">${_esc(t.department || 'Department')}</span>
+              </div>
+            </div>
+            <span class="check-icon material-symbols-outlined text-[18px] text-primary shrink-0 ${isSelected ? '' : 'hidden'}" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+          `;
+        } else {
+          btn.innerHTML = `
+            <div class="flex items-center justify-between gap-1.5 w-full">
+              <span class="faculty-initials w-7 h-7 rounded-full ${accent.badgeBg} font-bold text-[11px] flex items-center justify-center shrink-0">${_esc(initials)}</span>
+              <span class="check-icon material-symbols-outlined text-[18px] text-primary shrink-0 ${isSelected ? '' : 'hidden'}" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+            </div>
+            <div class="flex flex-col gap-0.5 w-full min-w-0">
+              <span class="font-semibold text-xs text-on-surface leading-snug line-clamp-2">Prof. ${_esc(t.first_name)} ${_esc(t.last_name)}</span>
+              <span class="text-[11px] text-on-surface-variant truncate w-full">${_esc(t.department || 'Information Technology')}</span>
+            </div>
+          `;
+        }
         grid.appendChild(btn);
       });
     }
@@ -4484,16 +4545,11 @@
       document.getElementById('login-input').value = teacher.username;
       const tInput = document.getElementById('teacher-login-username');
       if (tInput) tInput.value = teacher.username;
-      
+
       const errBox = document.getElementById('login-error-box');
       if (errBox) errBox.classList.add('hidden');
 
-      document.querySelectorAll('#preset-teachers-grid button').forEach(b => {
-        b.className = 'p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left border border-outline-variant/30 transition-all';
-      });
-      if (btnElem) {
-        btnElem.className = 'p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-left border-2 border-primary ring-2 ring-primary/10 transition-all';
-      }
+      renderTeachersList();
     }
 
     function renderStudentFacultyPicker() {
@@ -4621,9 +4677,9 @@
 
       if (r === 'teacher') {
         stopStudentLoginCamera();
-        if (btnTeacher) btnTeacher.className = 'py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center';
-        if (btnStudent) btnStudent.className = 'py-2.5 rounded-lg text-secondary text-center';
-        if (btnAdmin) btnAdmin.className = 'py-2.5 rounded-lg text-secondary text-center flex items-center justify-center gap-1';
+        if (btnTeacher) btnTeacher.className = 'bg-surface-container-lowest text-primary shadow-sm rounded-lg py-2.5 px-2 font-semibold transition-all duration-200 flex items-center justify-center gap-1';
+        if (btnStudent) btnStudent.className = 'text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1';
+        if (btnAdmin) btnAdmin.className = 'text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1';
         if (secTeacher) secTeacher.classList.remove('hidden');
         if (secStudent) secStudent.classList.add('hidden');
         if (secAdmin) secAdmin.classList.add('hidden');
@@ -4635,9 +4691,9 @@
         const tInput = document.getElementById('teacher-login-username');
         if (tInput) tInput.value = teacherUname;
       } else if (r === 'student') {
-        if (btnStudent) btnStudent.className = 'py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center';
-        if (btnTeacher) btnTeacher.className = 'py-2.5 rounded-lg text-secondary text-center';
-        if (btnAdmin) btnAdmin.className = 'py-2.5 rounded-lg text-secondary text-center flex items-center justify-center gap-1';
+        if (btnStudent) btnStudent.className = 'bg-surface-container-lowest text-primary shadow-sm rounded-lg py-2.5 px-2 font-semibold transition-all duration-200 flex items-center justify-center gap-1';
+        if (btnTeacher) btnTeacher.className = 'text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1';
+        if (btnAdmin) btnAdmin.className = 'text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1';
         if (secTeacher) secTeacher.classList.add('hidden');
         if (secStudent) secStudent.classList.remove('hidden');
         if (secAdmin) secAdmin.classList.add('hidden');
@@ -4651,9 +4707,9 @@
         startStudentLoginCamera();
       } else { // admin
         stopStudentLoginCamera();
-        if (btnAdmin) btnAdmin.className = 'py-2.5 rounded-lg bg-surface-container-lowest text-primary shadow-sm text-center flex items-center justify-center gap-1';
-        if (btnTeacher) btnTeacher.className = 'py-2.5 rounded-lg text-secondary text-center';
-        if (btnStudent) btnStudent.className = 'py-2.5 rounded-lg text-secondary text-center';
+        if (btnAdmin) btnAdmin.className = 'bg-surface-container-lowest text-primary shadow-sm rounded-lg py-2.5 px-2 font-semibold transition-all duration-200 flex items-center justify-center gap-1';
+        if (btnTeacher) btnTeacher.className = 'text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1';
+        if (btnStudent) btnStudent.className = 'text-on-surface-variant hover:text-on-surface rounded-lg py-2.5 px-2 font-medium transition-all duration-200 flex items-center justify-center gap-1';
         if (secTeacher) secTeacher.classList.add('hidden');
         if (secStudent) secStudent.classList.add('hidden');
         if (secAdmin) secAdmin.classList.remove('hidden');
@@ -8013,7 +8069,7 @@
     }
 
     async function initApp() {
-      const APP_BUILD_TAG = '1.4.1+23';
+      const APP_BUILD_TAG = '1.5.0+24';
       try {
         if (localStorage.getItem('veriface_client_build') !== APP_BUILD_TAG) {
           localStorage.removeItem('veriface_students');
