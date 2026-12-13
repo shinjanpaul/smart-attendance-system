@@ -878,6 +878,107 @@ class AttendanceAPITestCase(TestCase):
             self.assertTrue(r_kiosk.data['matched'])
             self.assertEqual(r_kiosk.data['matches'][0]['student_id'], self.student1.id)
 
+    def test_28_faculty_course_data_scoping_and_stats(self):
+        """
+        Ensures strict teacher/cohort isolation across students, subject-scoped stats, tasks, and submissions:
+        - DB-01: /api/users/students/ scopes teacher queries to their assigned Subject.student_class.
+        - DB-02: /api/users/students/?subject_id=<id> returns course-scoped attendance_stats.
+        - DB-03: TaskViewSet and SubmissionViewSet isolate tasks, rosters, and evaluations per teacher/subject.
+        """
+        other_teacher_token, _ = Token.objects.get_or_create(user=self.other_teacher)
+
+        # DB-01: Teacher without ?class_id= only gets students in their own assigned cohort
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+        r_stu_own = self.client.get('/api/users/students/')
+        self.assertEqual(r_stu_own.status_code, status.HTTP_200_OK)
+        own_ids = {s['id'] for s in r_stu_own.data}
+        self.assertEqual(own_ids, {self.student1.id, self.student2.id})
+
+        # Cross-class query by prof_test for class_it3 returns empty
+        r_stu_cross = self.client.get(f'/api/users/students/?class_id={self.class_it3.id}')
+        self.assertEqual(r_stu_cross.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_stu_cross.data, [])
+
+        # other_teacher only gets student_other
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {other_teacher_token.key}')
+        r_other_stu = self.client.get('/api/users/students/')
+        self.assertEqual(r_other_stu.status_code, status.HTTP_200_OK)
+        self.assertEqual([s['id'] for s in r_other_stu.data], [self.student_other.id])
+
+        # Admin gets all active students across cohorts
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+        r_admin_stu = self.client.get('/api/users/students/')
+        self.assertEqual(r_admin_stu.status_code, status.HTTP_200_OK)
+        self.assertEqual({s['id'] for s in r_admin_stu.data}, {self.student1.id, self.student2.id, self.student_other.id})
+
+        # DB-02: Subject-scoped cumulative attendance_stats
+        second_csea_subj = Subject.objects.create(
+            name='Algorithms', code='CS302', student_class=self.class_csea, teacher=self.teacher
+        )
+        AttendanceLog.objects.create(
+            student=self.student1, student_class=self.class_csea, subject=self.subject,
+            session_slot='SESSION_1', date='2026-10-20', status='PRESENT'
+        )
+        AttendanceLog.objects.create(
+            student=self.student1, student_class=self.class_csea, subject=self.subject,
+            session_slot='SESSION_2', date='2026-10-21', status='ABSENT'
+        )
+        AttendanceLog.objects.create(
+            student=self.student1, student_class=self.class_csea, subject=second_csea_subj,
+            session_slot='SESSION_1', date='2026-10-20', status='PRESENT'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.teacher_token.key}')
+        r_scoped = self.client.get(f'/api/users/students/?class_id={self.class_csea.id}&subject_id={self.subject.id}')
+        self.assertEqual(r_scoped.status_code, status.HTTP_200_OK)
+        s1_data = next(s for s in r_scoped.data if s['id'] == self.student1.id)
+        self.assertEqual(s1_data['attendance_stats']['total_days'], 2)
+        self.assertEqual(s1_data['attendance_stats']['present_days'], 1)
+        self.assertEqual(s1_data['attendance_stats']['percentage'], 50.0)
+        self.assertEqual(s1_data['attendance_stats']['overall_total_days'], 3)
+
+        # DB-03: Teacher task + submission + evaluation isolation
+        r_create = self.client.post('/api/tasks/', {
+            'title': 'Scoped CS301 Task',
+            'description': 'Only prof_test should manage this',
+            'subject': self.subject.id,
+            'max_marks': 20,
+            'priority': 'MEDIUM',
+            'deadline': (timezone.now() + timedelta(days=3)).isoformat(),
+        }, format='json')
+        self.assertEqual(r_create.status_code, status.HTTP_201_CREATED)
+        task_id = r_create.data['id']
+        self.assertEqual(r_create.data['student_class'], self.class_csea.id)
+
+        # Student1 submits
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.student_token.key}')
+        r_sub = self.client.post('/api/submissions/', {
+            'task': task_id,
+            'notes': 'Done!',
+        }, format='json')
+        self.assertEqual(r_sub.status_code, status.HTTP_201_CREATED)
+        sub_id = r_sub.data['id']
+
+        # other_teacher cannot see prof_test's task, roster, submission, or evaluate it, nor create a task under prof_test's subject
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {other_teacher_token.key}')
+        r_other_tasks = self.client.get('/api/tasks/')
+        self.assertEqual(r_other_tasks.status_code, status.HTTP_200_OK)
+        self.assertNotIn(task_id, [t['id'] for t in r_other_tasks.data])
+        self.assertEqual(self.client.get(f'/api/tasks/{task_id}/').status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(self.client.get(f'/api/tasks/{task_id}/roster/').status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(self.client.get('/api/submissions/').data, [])
+        self.assertEqual(
+            self.client.post(f'/api/submissions/{sub_id}/evaluate/', {'status': 'APPROVED', 'score': 20}, format='json').status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        r_forbid = self.client.post('/api/tasks/', {
+            'title': 'Cross Subject Attack',
+            'description': 'Should be forbidden',
+            'subject': self.subject.id,
+            'max_marks': 10,
+            'deadline': (timezone.now() + timedelta(days=1)).isoformat(),
+        }, format='json')
+        self.assertEqual(r_forbid.status_code, status.HTTP_403_FORBIDDEN)
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer

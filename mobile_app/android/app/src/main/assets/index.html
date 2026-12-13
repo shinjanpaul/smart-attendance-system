@@ -4260,14 +4260,14 @@
         name: 'Prof. Rajesh Sharma',
         dept: 'Dept. of AI & Data Science',
         initials: 'RS',
-        classId: 3,
+        classId: 5,
         subjectId: 6,
         cohort: 'B.Tech AI & DS - 2nd Year',
         course: 'Deep Learning & Computer Vision (AD401)',
         room: 'AI Hub 105',
         period: 'Period 03 (11:30 AM - 12:30 PM)',
-        enrolledCount: 5,
-        bioIndexed: '5/5 (100%)',
+        enrolledCount: 0,
+        bioIndexed: '0/0 (0%)',
         avgAttend: '0.0%',
         classesTaken: 0,
         badge: 'B.Tech AI & DS • 2nd Yr • AD401',
@@ -4277,20 +4277,58 @@
         name: 'Prof. Debashis Roy',
         dept: 'Dept. of Computer Science & Engineering',
         initials: 'DR',
-        classId: 2,
+        classId: 4,
         subjectId: 4,
         cohort: 'B.Tech CSE - 3rd Year - Sec B',
         course: 'Computer Networks (CS601)',
         room: 'CSE Hall 204',
         period: 'Period 05 (02:30 - 03:30 PM)',
-        enrolledCount: 5,
-        bioIndexed: '5/5 (100%)',
+        enrolledCount: 0,
+        bioIndexed: '0/0 (0%)',
         avgAttend: '0.0%',
         classesTaken: 0,
         badge: 'B.Tech CSE • 3rd Yr • CS601',
         heroDesc: 'Multi-face capture for CS601 Computer Networks.'
       }
     };
+
+    function resolveTeacherScope(teacher) {
+      const uname = teacher?.username || '';
+      const base = TEACHER_CONFIG[uname] || {};
+      const liveSubj = (state.subjects || []).find(s =>
+        (teacher?.id && Number(s.teacher) === Number(teacher.id)) ||
+        (base.subjectId && Number(s.id) === Number(base.subjectId))
+      );
+
+      const dynFirst = (teacher?.first_name || '').trim();
+      const dynLast = (teacher?.last_name || '').trim();
+      const dynName = (dynFirst || dynLast) ? `Prof. ${dynFirst} ${dynLast}`.trim() : (base.name || `Prof. ${uname}`);
+      const dynInitials = ((dynFirst[0] || '') + (dynLast[0] || '')).toUpperCase() || base.initials || 'PF';
+
+      const subjectId = liveSubj?.id ?? base.subjectId ?? null;
+      const classId = liveSubj?.student_class ?? base.classId ?? 1;
+      const codeMatch = (base.course || '').match(/\(([^)]+)\)/);
+      const subjectCode = liveSubj?.code || (codeMatch ? codeMatch[1].trim() : (base.badge?.split('•')?.[2]?.trim() || ''));
+      const course = liveSubj ? `${liveSubj.name} (${liveSubj.code})` : (base.course || `${teacher?.department || 'Technology'} Lecture`);
+      const cohort = liveSubj?.student_class_name || base.cohort || 'Assigned Cohort';
+
+      return {
+        name: dynName,
+        dept: teacher?.department ? (teacher.department.startsWith('Dept.') ? teacher.department : `Dept. of ${teacher.department}`) : (base.dept || 'Dept. of Information Technology'),
+        initials: dynInitials,
+        classId,
+        subjectId,
+        subjectCode,
+        cohort,
+        course,
+        room: base.room || 'Classroom 302',
+        period: base.period || 'Period 02 (10:00 - 11:00 AM)',
+        badge: subjectCode ? `${cohort.split('-')[0].trim()} • ${subjectCode}` : (base.badge || `${teacher?.department || 'B.Tech'}`),
+        heroDesc: base.heroDesc || `Multi-face capture for ${dynName}${subjectCode ? ` (${subjectCode})` : ''}.`,
+        classesTaken: base.classesTaken,
+        avgAttend: base.avgAttend,
+      };
+    }
 
     // Load initial data from Django backend
     async function loadBackendData() {
@@ -4301,9 +4339,13 @@
       }
 
       try {
-        // 1. Fetch Teachers
-        const teachersRes = await authFetch(`${API_BASE}/users/teachers/`);
-        if (teachersRes.status === 401) {
+        // 1. Fetch Teachers, Classes, and Subjects first so active teacher scope is known
+        const [teachersRes, classesRes, subjRes] = await Promise.all([
+          authFetch(`${API_BASE}/users/teachers/`),
+          authFetch(`${API_BASE}/classes/`),
+          authFetch(`${API_BASE}/subjects/`)
+        ]);
+        if (teachersRes.status === 401 || subjRes.status === 401) {
           clearAuthSession();
           return 'auth_error';
         }
@@ -4316,24 +4358,33 @@
           if (statusElem) statusElem.textContent = countText;
           if (studentFacStatus) studentFacStatus.textContent = countText;
         }
-
-        // 2. Fetch Classes
-        const classesRes = await authFetch(`${API_BASE}/classes/`);
         if (classesRes.ok) {
           state.classes = await classesRes.json();
           await OfflineDB.setRoster('classes', state.classes);
         }
+        if (subjRes.ok) {
+          state.subjects = await subjRes.json();
+        }
 
-        // 3. Fetch Students
-        const studentsRes = await authFetch(`${API_BASE}/users/students/`);
+        // 2. Fetch Students strictly scoped for teachers (or all for admin)
+        let studentsUrl = `${API_BASE}/users/students/`;
+        if (state.currentUserRole === 'teacher' && state.currentUser) {
+          const scope = resolveTeacherScope(state.currentUser);
+          const params = new URLSearchParams();
+          if (scope.classId) params.set('class_id', scope.classId);
+          if (scope.subjectId) params.set('subject_id', scope.subjectId);
+          const qs = params.toString();
+          if (qs) studentsUrl += `?${qs}`;
+        }
+
+        const studentsRes = await authFetch(studentsUrl);
         if (studentsRes.status === 401) {
           clearAuthSession();
           return 'auth_error';
         }
         if (studentsRes.ok) {
           const fetchedStudents = await studentsRes.json();
-          if (Array.isArray(fetchedStudents) && fetchedStudents.length > 0) {
-            // Do not let a single-student Student-role login overwrite the full Teacher/Admin roster cache
+          if (Array.isArray(fetchedStudents)) {
             if (state.currentUserRole !== 'student' || !state.students || state.students.length <= 1) {
               state.students = fetchedStudents;
             }
@@ -4346,40 +4397,27 @@
           }
         }
 
-        // 4. Fetch Attendance Logs (for dynamic sessions & classes conducted)
-        try {
-          const attRes = await authFetch(`${API_BASE}/attendance/`);
-          if (attRes.ok) {
-            state.attendanceLogs = await attRes.json();
-            await OfflineDB.setRoster('attendanceLogs', state.attendanceLogs);
-            try { 
-              localStorage.setItem('veriface_logs', JSON.stringify(state.attendanceLogs));
-              localStorage.setItem('veriface_last_sync_time', new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
-            } catch(e) {}
-            if (state.currentUser && state.currentUserRole === 'teacher') {
-              setupTeacherDashboard(state.currentUser);
-            }
-          }
-        } catch(e) {
-          console.warn('Could not fetch initial attendance logs:', e);
+        // 3. Fetch Attendance Logs and Productivity Tasks in parallel
+        const [attRes, tasksRes] = await Promise.allSettled([
+          authFetch(`${API_BASE}/attendance/`),
+          authFetch(`${API_BASE}/tasks/`)
+        ]);
+        if (attRes.status === 'fulfilled' && attRes.value.ok) {
+          state.attendanceLogs = await attRes.value.json();
+          await OfflineDB.setRoster('attendanceLogs', state.attendanceLogs);
+          try {
+            localStorage.setItem('veriface_logs', JSON.stringify(state.attendanceLogs));
+            localStorage.setItem('veriface_last_sync_time', new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+          } catch(e) {}
+        }
+        if (tasksRes.status === 'fulfilled' && tasksRes.value.ok) {
+          state.tasks = await tasksRes.value.json();
         }
 
-        // 5. Fetch Subjects & Productivity Tasks
-        try {
-          const [subjRes, tasksRes] = await Promise.all([
-            authFetch(`${API_BASE}/subjects/`),
-            authFetch(`${API_BASE}/tasks/`)
-          ]);
-          if (subjRes.ok) {
-            state.subjects = await subjRes.json();
-          }
-          if (tasksRes.ok) {
-            state.tasks = await tasksRes.json();
-            updateTaskSummaryBadges();
-          }
-        } catch(e) {
-          console.warn('Could not fetch subjects/tasks:', e);
+        if (state.currentUser && state.currentUserRole === 'teacher') {
+          setupTeacherDashboard(state.currentUser);
         }
+        updateTaskSummaryBadges();
 
         updateNetworkStatus(true);
         return true;
@@ -4604,9 +4642,27 @@
 
     function renderFaceRegistry() {
       const registryContainer = document.querySelector('#screen-face-id .space-y-2');
-      if (!registryContainer || !state.students.length) return;
+      if (!registryContainer) return;
 
-      registryContainer.innerHTML = state.students.map(s => {
+      let roster = state.students || [];
+      if (state.currentUserRole === 'teacher' && state.currentUser) {
+        const scope = resolveTeacherScope(state.currentUser);
+        if (scope.classId) {
+          roster = roster.filter(s => !s.student_class || Number(s.student_class) === Number(scope.classId));
+        }
+      }
+
+      if (!roster.length) {
+        registryContainer.innerHTML = `
+          <div class="p-6 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 text-center space-y-1">
+            <div class="font-bold text-sm text-on-surface">0 Enrolled Students in This Cohort</div>
+            <div class="text-[11px] text-secondary">No students are currently assigned to this course cohort in Supabase.</div>
+          </div>
+        `;
+        return;
+      }
+
+      registryContainer.innerHTML = roster.map(s => {
         const avatarUrl = getMediaUrl(s.profile_picture);
         const avatarHtml = avatarUrl
           ? `<img src="${avatarUrl}" class="w-10 h-10 rounded-full object-cover shrink-0 ring-1 ring-primary/20" alt="${s.first_name}" onerror="this.outerHTML='<div class=\\'w-10 h-10 rounded-full bg-primary-fixed text-primary font-bold text-xs flex items-center justify-center shrink-0\\'>${s.first_name?.[0] || 'S'}${s.last_name?.[0] || 'T'}</div>'"/>`
@@ -4880,12 +4936,16 @@
           return;
         }
 
-        // Authentication Successful
+        // Authentication Successful — clear prior user's cached lists before loading fresh scoped data
         const teacher = data.user;
         setAuthSession(data.token, teacher, 'teacher');
         state.currentUser = teacher;
         state.currentUserRole = 'teacher';
         state.currentTeacher = teacher;
+        state.tasks = [];
+        state.subjects = [];
+        state.attendanceLogs = [];
+        state.students = [];
         if (pwdInput) pwdInput.value = '';
 
         await loadBackendData();
@@ -4903,21 +4963,7 @@
     }
 
     function setupTeacherDashboard(teacher) {
-      const cfg = TEACHER_CONFIG[teacher.username] || {
-        name: `Prof. ${teacher.first_name} ${teacher.last_name}`,
-        dept: `Dept. of ${teacher.department || 'Information Technology'}`,
-        initials: `${teacher.first_name?.[0] || 'P'}${teacher.last_name?.[0] || 'F'}`,
-        classId: 1,
-        cohort: 'B.Tech IT - 4th Year - Sec A',
-        course: `${teacher.department || 'Technology'} Lecture`,
-        room: 'Classroom 302',
-        period: 'Period 02 (10:00 - 11:00 AM)',
-        enrolledCount: state.students.length || 4,
-        bioIndexed: `${state.students.filter(s => s.has_registered_face).length}/${state.students.length || 4}`,
-        avgAttend: '90.0%',
-        badge: `${teacher.department || 'B.Tech IT'} • 4th Yr`,
-        heroDesc: `Multi-face capture for Prof. ${teacher.first_name} ${teacher.last_name}.`
-      };
+      const cfg = resolveTeacherScope(teacher);
 
       state.selectedClassId = cfg.classId;
       state.selectedSubjectId = cfg.subjectId || 1;
@@ -4937,14 +4983,18 @@
 
       if (pName) pName.textContent = cfg.name;
       if (pDept) pDept.textContent = cfg.dept;
+      if (pInit) pInit.textContent = cfg.initials;
       const topImg = document.getElementById('top-avatar-img');
-      const teacherPic = getMediaUrl(teacher.profile_picture);
+      const teacherPic = getMediaUrl(teacher?.profile_picture);
       if (teacherPic && topImg) {
         topImg.src = teacherPic;
         topImg.classList.remove('hidden');
         if (pInit) pInit.classList.add('hidden');
       } else {
-        if (topImg) topImg.classList.add('hidden');
+        if (topImg) {
+          topImg.removeAttribute('src');
+          topImg.classList.add('hidden');
+        }
         if (pInit) {
           pInit.textContent = cfg.initials;
           pInit.classList.remove('hidden');
@@ -4957,17 +5007,15 @@
       if (pBadge) pBadge.textContent = cfg.badge;
       if (pHero) pHero.textContent = cfg.heroDesc;
 
-      // Extract subject code from course e.g. "CS601", "IT801", "IT802", "IT803", "AD401"
-      const codeMatch = (cfg.course || '').match(/\(([^)]+)\)/);
-      const subjectCode = codeMatch ? codeMatch[1].trim() : (cfg.badge?.split('•')?.[2]?.trim() || '');
+      const subjectCode = cfg.subjectCode || '';
 
-      // Compute actual sessions conducted and average attendance from live database logs
+      // Compute actual sessions conducted and average attendance strictly for this course
       let classesCount = 0;
       let avgAttendPct = '0.0%';
 
       if (state.attendanceLogs && state.attendanceLogs.length > 0) {
         const teacherLogs = state.attendanceLogs.filter(log => {
-          if (cfg.subjectId && log.subject === cfg.subjectId) return true;
+          if (cfg.subjectId && Number(log.subject) === Number(cfg.subjectId)) return true;
           if (subjectCode && log.subject_code && log.subject_code.toUpperCase() === subjectCode.toUpperCase()) return true;
           if (cfg.course && log.subject_name && cfg.course.toLowerCase().includes(log.subject_name.toLowerCase())) return true;
           return false;
@@ -4978,16 +5026,18 @@
           const presents = teacherLogs.filter(l => l.status === 'PRESENT').length;
           avgAttendPct = ((presents / teacherLogs.length) * 100).toFixed(1) + '%';
         }
-      } else if (cfg.classesTaken !== undefined) {
+      } else if (!getAuthToken() && cfg.classesTaken !== undefined) {
         classesCount = cfg.classesTaken;
         avgAttendPct = cfg.avgAttend || '0.0%';
       }
 
-      // Compute enrolled and bio indexed counts from real student roster
-      const totalEnrolled = (state.students && state.students.length > 0) ? state.students.length : 5;
-      const registeredFaces = (state.students && state.students.length > 0)
-        ? state.students.filter(s => s.has_registered_face).length
-        : totalEnrolled;
+      // Compute enrolled and bio indexed counts strictly from this course's student cohort
+      const scopedStudents = (state.students || []).filter(s => {
+        if (!cfg.classId) return true;
+        return !s.student_class || Number(s.student_class) === Number(cfg.classId);
+      });
+      const totalEnrolled = scopedStudents.length;
+      const registeredFaces = scopedStudents.filter(s => s.has_registered_face).length;
 
       if (pEnrolled) pEnrolled.textContent = totalEnrolled;
       if (pBio) pBio.textContent = `${registeredFaces}/${totalEnrolled}`;
@@ -5009,6 +5059,7 @@
       if (pHistoryBadge) {
         pHistoryBadge.textContent = `${classesCount} Sessions`;
       }
+      updateTaskSummaryBadges();
     }
 
     function setupStudentDashboard(student, selectedFacultyUname) {
@@ -5313,6 +5364,16 @@
       state.currentUser = null;
       state.selectedStudent = null;
       state.currentUserRole = 'teacher';
+      state.tasks = [];
+      state.subjects = [];
+      state.attendanceLogs = [];
+      state.students = defaultStudents;
+      const fBadge = document.getElementById('faculty-tasks-badge');
+      if (fBadge) fBadge.textContent = '0 Tasks';
+      try {
+        localStorage.removeItem('veriface_students');
+        localStorage.removeItem('veriface_logs');
+      } catch (e) {}
 
       document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
       document.getElementById('screen-login').classList.remove('hidden');
@@ -5321,7 +5382,10 @@
 
       document.getElementById('header-screen-title').textContent = 'Faculty & Student Portal';
       const topImg = document.getElementById('top-avatar-img');
-      if (topImg) topImg.classList.add('hidden');
+      if (topImg) {
+        topImg.removeAttribute('src');
+        topImg.classList.add('hidden');
+      }
       const avatarInitials = document.getElementById('faculty-avatar-initials');
       if (avatarInitials) {
         avatarInitials.textContent = 'VF';
@@ -5470,9 +5534,18 @@
         initTbody.innerHTML = '<tr><td colspan="3" class="p-6 text-center text-secondary">Loading verified attendance logs...</td></tr>';
       }
       try {
+        let studentsUrl = `${API_BASE}/users/students/`;
+        if (state.currentUserRole === 'teacher' && state.currentUser) {
+          const scope = resolveTeacherScope(state.currentUser);
+          const params = new URLSearchParams();
+          if (scope.classId) params.set('class_id', scope.classId);
+          if (scope.subjectId) params.set('subject_id', scope.subjectId);
+          const qs = params.toString();
+          if (qs) studentsUrl += `?${qs}`;
+        }
         const [logsRes, studentsRes] = await Promise.all([
           authFetch(`${API_BASE}/attendance/`),
-          authFetch(`${API_BASE}/users/students/`)
+          authFetch(studentsUrl)
         ]);
         if (logsRes.ok) {
           const logs = await logsRes.json();
@@ -5502,10 +5575,11 @@
 
       let filteredLogs = logs;
       let teacherSessionCount = 0;
+      let activeTeacherScope = null;
 
       if (isStudent) {
-        filteredLogs = logs.filter(l => 
-          l.student_name === state.currentUser.first_name + ' ' + state.currentUser.last_name || 
+        filteredLogs = logs.filter(l =>
+          l.student_name === state.currentUser.first_name + ' ' + state.currentUser.last_name ||
           l.student_name === state.currentUser.username ||
           l.student === state.currentUser.id
         );
@@ -5513,22 +5587,20 @@
           subtitle.textContent = `Attendance record for ${state.currentUser.first_name} ${state.currentUser.last_name} (${filteredLogs.length} verified sessions)`;
         }
       } else if (isTeacher) {
-        const cfg = TEACHER_CONFIG[state.currentUser.username] || {};
-        const codeMatch = (cfg.course || '').match(/\(([^)]+)\)/);
-        const subjectCode = codeMatch ? codeMatch[1].trim() : (cfg.badge?.split('•')?.[2]?.trim() || '');
+        activeTeacherScope = resolveTeacherScope(state.currentUser);
+        const subjectCode = activeTeacherScope.subjectCode || '';
 
         filteredLogs = logs.filter(log => {
-          if (cfg.subjectId && log.subject === cfg.subjectId) return true;
+          if (activeTeacherScope.subjectId && Number(log.subject) === Number(activeTeacherScope.subjectId)) return true;
           if (subjectCode && log.subject_code && log.subject_code.toUpperCase() === subjectCode.toUpperCase()) return true;
-          if (cfg.course && log.subject_name && cfg.course.toLowerCase().includes(log.subject_name.toLowerCase())) return true;
+          if (activeTeacherScope.course && log.subject_name && activeTeacherScope.course.toLowerCase().includes(log.subject_name.toLowerCase())) return true;
           return false;
         });
         const uniqueDates = new Set(filteredLogs.map(l => l.date));
         teacherSessionCount = uniqueDates.size;
 
         if (subtitle) {
-          const courseTitle = cfg.course || 'Assigned Course';
-          subtitle.textContent = `${cfg.name || 'Faculty'}: ${teacherSessionCount} Class Session(s) Conducted for ${courseTitle}`;
+          subtitle.textContent = `${activeTeacherScope.name}: ${teacherSessionCount} Class Session(s) Conducted for ${activeTeacherScope.course}`;
         }
       }
 
@@ -5558,9 +5630,22 @@
         return;
       }
 
-      // Map student statistics for cumulative percentage
+      // Compute course-scoped rates directly from filteredLogs (so denominator always matches active course/context)
+      const courseCountsByStudent = {};
+      filteredLogs.forEach(log => {
+        const key = String(log.student || log.student_name || '');
+        const subjKey = log.subject_code ? `${key}::${log.subject_code}` : `${key}::GEN`;
+        if (!courseCountsByStudent[key]) courseCountsByStudent[key] = { present: 0, total: 0 };
+        courseCountsByStudent[key].total += 1;
+        if (log.status === 'PRESENT') courseCountsByStudent[key].present += 1;
+        if (!courseCountsByStudent[subjKey]) courseCountsByStudent[subjKey] = { present: 0, total: 0 };
+        courseCountsByStudent[subjKey].total += 1;
+        if (log.status === 'PRESENT') courseCountsByStudent[subjKey].present += 1;
+      });
+
+      // Fallback map of student statistics (prefer subject-scoped by_subject when available)
       const statsMap = {};
-      students.forEach(s => {
+      (students || []).forEach(s => {
         if (s.attendance_stats) {
           statsMap[s.username] = s.attendance_stats;
           const fullName = `${s.first_name} ${s.last_name}`.trim();
@@ -5570,9 +5655,30 @@
 
       tbody.innerHTML = filteredLogs.map(log => {
         const isPresent = log.status === 'PRESENT';
-        const stStats = statsMap[log.student_name] || statsMap[log.student_full_name];
-        const pct = stStats ? `${stStats.percentage}% (${stStats.present_days}/${stStats.total_days} sessions)` : (isPresent ? '100.0%' : '50.0%');
-        const isMe = isStudent && (log.student_name.includes(state.currentUser.first_name) || log.student_name === state.currentUser.username);
+        const stuKey = String(log.student || log.student_name || '');
+        const subjStuKey = log.subject_code ? `${stuKey}::${log.subject_code}` : `${stuKey}::GEN`;
+
+        let pctText = null;
+        if (isTeacher && activeTeacherScope) {
+          const scoped = courseCountsByStudent[stuKey];
+          if (scoped && scoped.total > 0) {
+            const cPct = ((scoped.present / scoped.total) * 100).toFixed(1);
+            pctText = `${cPct}% (${scoped.present}/${scoped.total} sessions)`;
+          }
+        } else {
+          const bySubj = courseCountsByStudent[subjStuKey];
+          if (bySubj && bySubj.total > 0) {
+            const cPct = ((bySubj.present / bySubj.total) * 100).toFixed(1);
+            pctText = `${cPct}% (${bySubj.present}/${bySubj.total} sessions)`;
+          } else {
+            const stStats = statsMap[log.student_name] || statsMap[log.student_full_name];
+            if (stStats) {
+              pctText = `${stStats.percentage}% (${stStats.present_days}/${stStats.total_days} sessions)`;
+            }
+          }
+        }
+        const pct = pctText || (isPresent ? '100.0%' : '0.0%');
+        const isMe = isStudent && ((log.student_name || '').includes(state.currentUser.first_name) || log.student_name === state.currentUser.username);
         const subjText = log.subject_code ? `${log.subject_code} - ${log.subject_name}` : (log.subject_name || 'Classroom Session');
 
         return `
@@ -7840,7 +7946,7 @@
     }
 
     async function initApp() {
-      const APP_BUILD_TAG = '1.3.9+21';
+      const APP_BUILD_TAG = '1.4.0+22';
       try {
         if (localStorage.getItem('veriface_client_build') !== APP_BUILD_TAG) {
           localStorage.removeItem('veriface_students');
@@ -7889,48 +7995,48 @@
       window.addEventListener('offline', () => updateNetworkStatus(false));
       updateNetworkStatus(navigator.onLine);
 
-      // 2. Fetch authoritative cloud attendance snapshot from GitHub Pages (cache-busted with timestamp)
-      try {
-        const snapRes = await fetch('attendance_data.json?v=' + Date.now(), { cache: 'no-store' });
-        if (snapRes.ok) {
-          const snapData = await snapRes.json();
-          if (snapData.students && snapData.students.length) {
-            state.students = snapData.students;
-            // Persist fresh cloud snapshot to IndexedDB and localStorage so subsequent visits stay updated!
-            await OfflineDB.setRoster('students', snapData.students);
-            try { localStorage.setItem('veriface_students', JSON.stringify(snapData.students)); } catch(e) {}
-          }
-          if (snapData.attendance_logs && snapData.attendance_logs.length) {
-            state.attendanceLogs = snapData.attendance_logs;
-            await OfflineDB.setRoster('attendanceLogs', snapData.attendance_logs);
-            try { localStorage.setItem('veriface_logs', JSON.stringify(snapData.attendance_logs)); } catch(e) {}
-          }
-          if (snapData.last_updated) {
-            localStorage.setItem('veriface_last_sync_time', snapData.last_updated);
-            const sSync = document.getElementById('student-sync-timestamp');
-            if (sSync) sSync.textContent = `Live Synced: ${snapData.last_updated}`;
-          }
+      // 2. Fetch public fallback snapshot ONLY when no authenticated session is active (so stale snapshots never override live Supabase data)
+      const hasSavedAuth = Boolean(localStorage.getItem('veriface_auth_token'));
+      if (!hasSavedAuth) {
+        try {
+          const snapRes = await fetch('attendance_data.json?v=' + Date.now(), { cache: 'no-store' });
+          if (snapRes.ok) {
+            const snapData = await snapRes.json();
+            if (snapData.students && snapData.students.length) {
+              state.students = snapData.students;
+              await OfflineDB.setRoster('students', snapData.students);
+              try { localStorage.setItem('veriface_students', JSON.stringify(snapData.students)); } catch(e) {}
+            }
+            if (snapData.attendance_logs && snapData.attendance_logs.length) {
+              state.attendanceLogs = snapData.attendance_logs;
+              await OfflineDB.setRoster('attendanceLogs', snapData.attendance_logs);
+              try { localStorage.setItem('veriface_logs', JSON.stringify(snapData.attendance_logs)); } catch(e) {}
+            }
+            if (snapData.last_updated) {
+              localStorage.setItem('veriface_last_sync_time', snapData.last_updated);
+              const sSync = document.getElementById('student-sync-timestamp');
+              if (sSync) sSync.textContent = `Live Synced: ${snapData.last_updated}`;
+            }
 
-          // Re-render UI with fresh snapshot data
-          renderStudentsList();
-          renderFaceRegistry();
+            renderStudentsList();
+            renderFaceRegistry();
 
-          // If a student is currently active / viewing dashboard, refresh their dashboard immediately!
-          if (state.selectedStudent) {
-            const updated = state.students.find(s => 
-              s.id === state.selectedStudent.id || 
-              s.username.toLowerCase() === state.selectedStudent.username.toLowerCase()
-            );
-            if (updated) {
-              state.selectedStudent = updated;
-              if (state.currentUserRole === 'student') {
-                setupStudentDashboard(updated, state.selectedStudentFaculty);
+            if (state.selectedStudent) {
+              const updated = state.students.find(s =>
+                s.id === state.selectedStudent.id ||
+                s.username.toLowerCase() === state.selectedStudent.username.toLowerCase()
+              );
+              if (updated) {
+                state.selectedStudent = updated;
+                if (state.currentUserRole === 'student') {
+                  setupStudentDashboard(updated, state.selectedStudentFaculty);
+                }
               }
             }
           }
+        } catch (e) {
+          console.warn('Cloud snapshot fetch notice:', e);
         }
-      } catch (e) {
-        console.warn('Cloud snapshot fetch notice:', e);
       }
 
       // 3. Recover active review draft only if it has valid recognized faces
@@ -8182,13 +8288,20 @@
       const stuSel = document.getElementById('task-assign-student');
       if (!stuSel) return;
       const prevVal = stuSel.value;
-      const students = [...(state.students || [])].sort((a, b) => {
+      let rawStudents = state.students || [];
+      if (state.currentUserRole === 'teacher' && state.currentUser) {
+        const scope = resolveTeacherScope(state.currentUser);
+        if (scope.classId) {
+          rawStudents = rawStudents.filter(s => !s.student_class || Number(s.student_class) === Number(scope.classId));
+        }
+      }
+      const students = [...rawStudents].sort((a, b) => {
         const na = `${a.first_name || ''} ${a.last_name || ''} ${a.roll_number || a.username || ''}`.trim().toLowerCase();
         const nb = `${b.first_name || ''} ${b.last_name || ''} ${b.roll_number || b.username || ''}`.trim().toLowerCase();
         return na.localeCompare(nb);
       });
       if (!students.length) {
-        stuSel.innerHTML = '<option value="">Loading students...</option>';
+        stuSel.innerHTML = '<option value="">No enrolled students in this cohort</option>';
         return;
       }
       stuSel.innerHTML = students.map(s => `<option value="${s.id}">${_esc(s.first_name)} ${_esc(s.last_name)} (${_esc(s.roll_number || s.username)})</option>`).join('');
@@ -8200,10 +8313,15 @@
     async function _refreshStudentsForTaskDropdown() {
       if (!getAuthToken() || state.currentUserRole === 'student') return;
       try {
-        const res = await authFetch(`${API_BASE}/users/students/`);
+        let url = `${API_BASE}/users/students/`;
+        if (state.currentUserRole === 'teacher' && state.currentUser) {
+          const scope = resolveTeacherScope(state.currentUser);
+          if (scope.classId) url += `?class_id=${scope.classId}`;
+        }
+        const res = await authFetch(url);
         if (res.ok) {
           const list = await res.json();
-          if (Array.isArray(list) && list.length > 0) {
+          if (Array.isArray(list)) {
             state.students = list;
             _populateTaskAssignStudentsDropdown();
             try { localStorage.setItem('veriface_students', JSON.stringify(list)); } catch (_) {}
@@ -8225,16 +8343,33 @@
       document.getElementById('task-create-time').value = '23:59';
       clearTaskPaperFile();
 
+      const isTeacher = state.currentUserRole === 'teacher' && state.currentUser;
+      const scope = isTeacher ? resolveTeacherScope(state.currentUser) : null;
+
       const subjSel = document.getElementById('task-create-subject');
       if (subjSel) {
         const subjs = state.subjects || [];
-        subjSel.innerHTML = '<option value="">General / All Subjects</option>' +
-          subjs.map(s => `<option value="${s.id}">${_esc(s.code)} • ${_esc(s.name)}</option>`).join('');
+        if (isTeacher && subjs.length > 0) {
+          subjSel.innerHTML = subjs.map(s => `<option value="${s.id}">${_esc(s.code)} • ${_esc(s.name)}</option>`).join('');
+          if (scope?.subjectId && subjs.some(s => Number(s.id) === Number(scope.subjectId))) {
+            subjSel.value = String(scope.subjectId);
+          }
+        } else {
+          subjSel.innerHTML = '<option value="">General / All Subjects</option>' +
+            subjs.map(s => `<option value="${s.id}">${_esc(s.code)} • ${_esc(s.name)}</option>`).join('');
+        }
       }
       const clsSel = document.getElementById('task-assign-class');
       if (clsSel) {
-        const classes = state.classes || [];
+        let classes = state.classes || [];
+        if (isTeacher && scope?.classId) {
+          const scopedCls = classes.filter(c => Number(c.id) === Number(scope.classId));
+          if (scopedCls.length > 0) classes = scopedCls;
+        }
         clsSel.innerHTML = classes.map(c => `<option value="${c.id}">${_esc(c.name)}</option>`).join('');
+        if (isTeacher && scope?.classId) {
+          clsSel.value = String(scope.classId);
+        }
       }
       _populateTaskAssignStudentsDropdown();
       _refreshStudentsForTaskDropdown();

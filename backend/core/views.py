@@ -526,12 +526,27 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def students(self, request):
         class_id = request.query_params.get('class_id')
+        subject_id = request.query_params.get('subject_id')
         user = request.user
         if not is_teacher_or_admin(user):
             students = CustomUser.objects.filter(id=user.id, role='STUDENT')
         else:
             students = CustomUser.objects.filter(role='STUDENT', is_active=True).order_by('first_name', 'last_name', 'id')
-            if class_id:
+            if not is_admin_user(user):
+                # Enforce course/cohort isolation for teachers based on assigned Subject.student_class
+                teacher_subjects = Subject.objects.filter(teacher=user)
+                if subject_id and str(subject_id).lower() not in ('undefined', 'null', '', 'none'):
+                    try:
+                        teacher_subjects = teacher_subjects.filter(id=int(subject_id))
+                    except (ValueError, TypeError):
+                        teacher_subjects = teacher_subjects.none()
+                allowed_class_ids = list(
+                    teacher_subjects.filter(student_class__isnull=False)
+                    .values_list('student_class_id', flat=True)
+                    .distinct()
+                )
+                students = students.filter(student_class_id__in=allowed_class_ids)
+            if class_id and str(class_id).lower() not in ('undefined', 'null', '', 'none'):
                 try:
                     students = students.filter(student_class_id=int(class_id))
                 except (ValueError, TypeError):
@@ -1113,15 +1128,37 @@ class TaskViewSet(viewsets.ModelViewSet):
         qs = Task.objects.select_related('subject', 'student_class', 'assigned_by', 'assigned_to').prefetch_related('submissions').order_by('-created_at')
         if not user or not user.is_authenticated:
             return qs.none()
-        if is_teacher_or_admin(user):
+        if is_admin_user(user):
             return qs
-        class_filter = Q(student_class__isnull=True) & (Q(subject__isnull=True) | Q(subject__student_class_id=user.student_class_id))
+        if getattr(user, 'role', '') == 'TEACHER':
+            return qs.filter(Q(assigned_by=user) | Q(subject__teacher=user)).distinct()
+        class_filter = Q(student_class__isnull=True) & Q(subject__student_class_id=user.student_class_id)
         if user.student_class_id:
-            class_filter = class_filter | Q(student_class_id=user.student_class_id)
-        return qs.filter(Q(assigned_to=user) | (Q(assigned_to__isnull=True) & class_filter))
+            general_scope = (
+                Q(student_class__isnull=True)
+                & Q(subject__isnull=True)
+                & (
+                    Q(assigned_by__role='ADMIN')
+                    | Q(assigned_by__subjects_taught__student_class_id=user.student_class_id)
+                    | Q(assigned_by__subjects_taught__isnull=True)
+                )
+            )
+            class_filter = class_filter | general_scope | Q(student_class_id=user.student_class_id)
+        else:
+            class_filter = class_filter | (Q(student_class__isnull=True) & Q(subject__isnull=True))
+        return qs.filter(Q(assigned_to=user) | (Q(assigned_to__isnull=True) & class_filter)).distinct()
 
     def perform_create(self, serializer):
-        serializer.save(assigned_by=self.request.user)
+        from rest_framework.exceptions import PermissionDenied
+        user = self.request.user
+        subj = serializer.validated_data.get('subject')
+        stu_class = serializer.validated_data.get('student_class')
+        if subj and not is_admin_user(user) and subj.teacher_id and subj.teacher_id != user.id:
+            raise PermissionDenied('You can only create assignments for your own assigned subject.')
+        if subj and not stu_class and subj.student_class_id:
+            serializer.save(assigned_by=user, student_class=subj.student_class)
+        else:
+            serializer.save(assigned_by=user)
 
     @action(detail=True, methods=['get'], url_path='roster')
     def roster(self, request, pk=None):
@@ -1188,11 +1225,13 @@ class SubmissionViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = Submission.objects.select_related('task', 'student').all().order_by('-submitted_at')
+        qs = Submission.objects.select_related('task', 'task__subject', 'student').all().order_by('-submitted_at')
         if not user or not user.is_authenticated:
             return qs.none()
-        if is_teacher_or_admin(user):
+        if is_admin_user(user):
             return qs
+        if getattr(user, 'role', '') == 'TEACHER':
+            return qs.filter(Q(task__assigned_by=user) | Q(task__subject__teacher=user)).distinct()
         return qs.filter(student=user)
 
     def create(self, request, *args, **kwargs):

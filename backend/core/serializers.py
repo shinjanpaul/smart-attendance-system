@@ -93,10 +93,12 @@ class UserSerializer(serializers.ModelSerializer):
     def get_attendance_stats(self, obj):
         if obj.role != 'STUDENT':
             return None
-        total_sessions = obj.attendance_logs.count()
-        present_sessions = obj.attendance_logs.filter(status='PRESENT').count()
-        absent_sessions = total_sessions - present_sessions
-        percentage = round((present_sessions / total_sessions) * 100.0, 1) if total_sessions > 0 else 0.0
+
+        all_logs = list(obj.attendance_logs.select_related('subject').all())
+        overall_total = len(all_logs)
+        overall_present = sum(1 for log in all_logs if log.status == 'PRESENT')
+        overall_absent = overall_total - overall_present
+        overall_pct = round((overall_present / overall_total) * 100.0, 1) if overall_total > 0 else 0.0
 
         # Subject-wise breakdown for each professor's course
         by_subject = {}
@@ -104,6 +106,7 @@ class UserSerializer(serializers.ModelSerializer):
             for subj in obj.student_class.subjects.all():
                 key = f"{subj.code} - {subj.name}"
                 by_subject[key] = {
+                    'subject_id': subj.id,
                     'code': subj.code,
                     'name': subj.name,
                     'total': 0,
@@ -111,22 +114,58 @@ class UserSerializer(serializers.ModelSerializer):
                     'percentage': 0.0
                 }
 
-        for log in obj.attendance_logs.select_related('subject').all():
+        for log in all_logs:
             subj_name = log.subject.name if log.subject else 'General Lecture'
             subj_code = log.subject.code if log.subject else 'GEN'
             key = f"{subj_code} - {subj_name}"
             if key not in by_subject:
-                by_subject[key] = {'code': subj_code, 'name': subj_name, 'total': 0, 'present': 0, 'percentage': 0.0}
+                by_subject[key] = {
+                    'subject_id': log.subject_id,
+                    'code': subj_code,
+                    'name': subj_name,
+                    'total': 0,
+                    'present': 0,
+                    'percentage': 0.0
+                }
             by_subject[key]['total'] += 1
             if log.status == 'PRESENT':
                 by_subject[key]['present'] += 1
-            by_subject[key]['percentage'] = round((by_subject[key]['present'] / by_subject[key]['total']) * 100.0, 1) if by_subject[key]['total'] > 0 else 0.0
+            by_subject[key]['percentage'] = round(
+                (by_subject[key]['present'] / by_subject[key]['total']) * 100.0, 1
+            ) if by_subject[key]['total'] > 0 else 0.0
+
+        # If ?subject_id= is supplied in the request (or serializer context), return course-scoped top-level counts
+        scoped_subj_id = self.context.get('subject_id')
+        if scoped_subj_id is None:
+            request = self.context.get('request')
+            raw_subj = request.query_params.get('subject_id') if request else None
+            if raw_subj and str(raw_subj).lower() not in ('undefined', 'null', '', 'none'):
+                try:
+                    scoped_subj_id = int(raw_subj)
+                except (ValueError, TypeError):
+                    scoped_subj_id = None
+
+        if scoped_subj_id is not None:
+            scoped_logs = [log for log in all_logs if log.subject_id == scoped_subj_id]
+            total_sessions = len(scoped_logs)
+            present_sessions = sum(1 for log in scoped_logs if log.status == 'PRESENT')
+            absent_sessions = total_sessions - present_sessions
+            percentage = round((present_sessions / total_sessions) * 100.0, 1) if total_sessions > 0 else 0.0
+        else:
+            total_sessions = overall_total
+            present_sessions = overall_present
+            absent_sessions = overall_absent
+            percentage = overall_pct
 
         return {
             'total_days': total_sessions,
             'present_days': present_sessions,
             'absent_days': absent_sessions,
             'percentage': percentage,
+            'overall_total_days': overall_total,
+            'overall_present_days': overall_present,
+            'overall_percentage': overall_pct,
+            'scoped_subject_id': scoped_subj_id,
             'by_subject': by_subject
         }
 
