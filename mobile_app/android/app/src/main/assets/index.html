@@ -1888,6 +1888,32 @@
         </div>
 
         <div>
+          <label class="font-semibold text-secondary">Assigned Course / Subject</label>
+          <select id="teacher-form-subject" onchange="onTeacherSubjectSelectChange(this.value)" class="w-full mt-1 p-2.5 bg-surface-container-low rounded-xl border border-outline-variant/30 focus:outline-none focus:ring-2 focus:ring-primary/20 text-on-surface">
+            <option value="">No Subject Assigned Yet</option>
+          </select>
+          <p class="text-[10px] text-secondary mt-0.5">Links faculty to a course cohort for scoped attendance &amp; tasks.</p>
+        </div>
+
+        <div id="teacher-new-subject-box" class="hidden p-3 rounded-2xl bg-primary-fixed/20 border border-primary/30 space-y-2">
+          <div class="font-bold text-[11px] text-primary">New Subject Details</div>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="font-semibold text-secondary text-[10px]">Code *</label>
+              <input id="teacher-new-subj-code" type="text" placeholder="CS602" class="w-full mt-0.5 p-2 bg-surface-container-lowest rounded-lg border border-outline-variant/40 text-on-surface" />
+            </div>
+            <div class="col-span-2">
+              <label class="font-semibold text-secondary text-[10px]">Subject Title *</label>
+              <input id="teacher-new-subj-name" type="text" placeholder="Database Systems" class="w-full mt-0.5 p-2 bg-surface-container-lowest rounded-lg border border-outline-variant/40 text-on-surface" />
+            </div>
+          </div>
+          <div>
+            <label class="font-semibold text-secondary text-[10px]">Target Cohort / Class *</label>
+            <select id="teacher-new-subj-class" class="w-full mt-0.5 p-2 bg-surface-container-lowest rounded-lg border border-outline-variant/40 text-on-surface"></select>
+          </div>
+        </div>
+
+        <div>
           <label class="font-semibold text-secondary">Email Address</label>
           <input id="teacher-form-email" type="email" placeholder="faculty@university.edu" class="w-full mt-1 p-2.5 bg-surface-container-low rounded-xl border border-outline-variant/30 focus:outline-none focus:ring-2 focus:ring-primary/20 text-on-surface" />
         </div>
@@ -1953,6 +1979,11 @@
             <label class="font-semibold text-secondary">Roll Number *</label>
             <input id="student-form-roll" type="text" placeholder="IT2354016" class="w-full mt-1 p-2.5 bg-surface-container-low rounded-xl border border-outline-variant/30 focus:outline-none focus:ring-2 focus:ring-primary/20 text-on-surface" />
           </div>
+        </div>
+
+        <div>
+          <label class="font-semibold text-secondary">Email Address</label>
+          <input id="student-form-email" type="email" placeholder="student@university.edu (optional)" class="w-full mt-1 p-2.5 bg-surface-container-low rounded-xl border border-outline-variant/30 focus:outline-none focus:ring-2 focus:ring-primary/20 text-on-surface" />
         </div>
 
         <div class="grid grid-cols-2 gap-2">
@@ -4690,55 +4721,6 @@
       }).join('');
     }
 
-    function enrollFaceModal(studentId, studentName) {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.multiple = true;
-      input.accept = 'image/*';
-      input.onchange = async (e) => {
-        if (!e.target.files.length) return;
-        const files = Array.from(e.target.files).slice(0, 5);
-        try {
-          const extracted = [];
-          for (let idx = 0; idx < files.length; idx++) {
-            const f = files[idx];
-            const faces = await VeriFaceInsightFace.analyzeSource(f, { strictQuality: true });
-            if (faces.length === 1) {
-              extracted.push({
-                ...faces[0],
-                image_sha256: await VeriFaceInsightFace.sha256File(f),
-                source_path: f.name || `enroll_${idx}.jpg`,
-              });
-            }
-          }
-          if (!extracted.length) {
-            alert('No clear single-person face detected in the selected photo(s).');
-            return;
-          }
-          const formData = new FormData();
-          formData.append('embeddings', JSON.stringify(extracted));
-          files.forEach(f => formData.append('photos', f));
-          const res = await authFetch(`${API_BASE}/users/${studentId}/register-face/`, {
-            method: 'POST',
-            body: formData
-          });
-          const data = await res.json();
-          if (res.ok) {
-            alert(data.message || 'Face biometrics enrolled successfully!');
-            await loadBackendData();
-            if (state.currentUserRole === 'admin') {
-              setupAdminDashboard();
-            }
-          } else {
-            alert(data.error || 'Face enrollment error');
-          }
-        } catch (err) {
-          alert('Network or server error during enrollment: ' + err.message);
-        }
-      };
-      input.click();
-    }
-
     async function performLogin() {
       const errBox = document.getElementById('login-error-box');
       const errText = document.getElementById('login-error-text');
@@ -4797,6 +4779,10 @@
           setAuthSession(data.token, data.user, 'admin');
           state.currentUser = data.user;
           state.currentUserRole = 'admin';
+          state.tasks = [];
+          state.subjects = [];
+          state.attendanceLogs = [];
+          state.students = [];
           if (pwdInput) pwdInput.value = '';
 
           await loadBackendData();
@@ -7063,9 +7049,10 @@
       if (tabTeacherCount) tabTeacherCount.textContent = totalTeachers;
       if (tabStudentCount) tabStudentCount.textContent = totalStudents;
 
-      // 2. Render both lists
+      // 2. Render both lists and keep Tasks badge synced
       renderAdminTeachers();
       renderAdminStudents();
+      updateTaskSummaryBadges();
     }
 
     function switchAdminTab(tab) {
@@ -7131,33 +7118,40 @@
         const initials = `${t.first_name?.[0] || 'P'}${t.last_name?.[0] || 'F'}`;
         const picUrl = getMediaUrl(t.profile_picture);
         const avatarHtml = picUrl
-          ? `<img src="${picUrl}" class="w-10 h-10 rounded-full object-cover shrink-0 ring-1 ring-primary/20" alt="${t.first_name}" onerror="this.outerHTML='<div class=\\'w-10 h-10 rounded-full bg-primary-fixed text-primary font-bold text-xs flex items-center justify-center shrink-0\\'>${initials}</div>'"/>`
+          ? `<img src="${picUrl}" class="w-10 h-10 rounded-full object-cover shrink-0 ring-1 ring-primary/20" alt="${_esc(t.first_name)}" onerror="this.outerHTML='<div class=\\'w-10 h-10 rounded-full bg-primary-fixed text-primary font-bold text-xs flex items-center justify-center shrink-0\\'>${initials}</div>'"/>`
           : `<div class="w-10 h-10 rounded-full bg-primary-fixed text-primary font-bold text-xs flex items-center justify-center shrink-0">${initials}</div>`;
 
-        const isProtectedAdmin = t.username.toLowerCase() === 'admin';
+        const isProtectedAdmin = (t.username || '').toLowerCase() === 'admin';
+        const assignedSubjs = Array.isArray(t.assigned_subjects) && t.assigned_subjects.length
+          ? t.assigned_subjects
+          : (state.subjects || []).filter(s => Number(s.teacher) === Number(t.id));
+        const subjBadgeHtml = assignedSubjs.length
+          ? assignedSubjs.map(s => `<span class="px-2 py-0.5 rounded-full bg-primary-fixed/70 text-primary font-bold text-[10px]">${_esc(s.code)} • ${_esc(s.name)}</span>`).join(' ')
+          : '<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-[10px]">No Subject Assigned</span>';
 
         return `
           <div class="p-3.5 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 flex items-center justify-between gap-3 shadow-sm hover:border-primary/40 transition-all">
             <div class="flex items-center gap-3 min-w-0">
               ${avatarHtml}
-              <div class="min-w-0">
-                <div class="font-bold text-on-surface text-xs truncate">Prof. ${t.first_name} ${t.last_name}</div>
-                <div class="text-[10px] text-secondary truncate flex items-center gap-1.5 mt-0.5">
-                  <span class="font-mono font-medium text-primary">@${t.username}</span>
+              <div class="min-w-0 space-y-0.5">
+                <div class="font-bold text-on-surface text-xs truncate">Prof. ${_esc(t.first_name)} ${_esc(t.last_name)}</div>
+                <div class="text-[10px] text-secondary truncate flex items-center gap-1.5">
+                  <span class="font-mono font-medium text-primary">@${_esc(t.username)}</span>
                   <span>•</span>
-                  <span>${t.department || 'Information Technology'}</span>
+                  <span>${_esc(t.department || 'Information Technology')}</span>
                 </div>
-                ${t.email ? `<div class="text-[10px] text-secondary/80 truncate">${t.email}</div>` : ''}
+                <div class="flex flex-wrap gap-1 pt-0.5">${subjBadgeHtml}</div>
+                ${t.email ? `<div class="text-[10px] text-secondary/80 truncate">${_esc(t.email)}</div>` : ''}
               </div>
             </div>
 
             <div class="flex items-center gap-1.5 shrink-0">
-              <button onclick="openTeacherModal(${JSON.stringify(t).replace(/"/g, '&quot;')})" class="px-2.5 py-1.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-primary font-bold text-[11px] flex items-center gap-1 transition-all">
+              <button onclick="openTeacherModalById(${t.id})" class="px-2.5 py-1.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-primary font-bold text-[11px] flex items-center gap-1 transition-all">
                 <span class="material-symbols-outlined text-[14px]">edit</span>
                 <span>Edit</span>
               </button>
               ${!isProtectedAdmin ? `
-                <button onclick="confirmDeleteUser(${t.id}, '${t.username}', 'Faculty')" class="px-2.5 py-1.5 rounded-xl bg-surface-container hover:bg-error-container hover:text-error text-secondary font-bold text-[11px] flex items-center gap-1 transition-all">
+                <button onclick="confirmDeleteUserById(${t.id}, 'Faculty')" class="px-2.5 py-1.5 rounded-xl bg-surface-container hover:bg-error-container hover:text-error text-secondary font-bold text-[11px] flex items-center gap-1 transition-all">
                   <span class="material-symbols-outlined text-[14px]">delete</span>
                 </button>
               ` : `
@@ -7234,15 +7228,15 @@
 
             <!-- Action Ribbon -->
             <div class="flex items-center justify-end gap-1.5 pt-1 border-t border-outline-variant/20">
-              <button onclick="enrollFaceModal(${s.id}, '${s.first_name} ${s.last_name}')" class="px-2.5 py-1 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary font-bold text-[10px] flex items-center gap-1 transition-all">
+              <button onclick="enrollFaceModal(${s.id})" class="px-2.5 py-1 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary font-bold text-[10px] flex items-center gap-1 transition-all">
                 <span class="material-symbols-outlined text-[13px]">add_a_photo</span>
                 <span>${hasFace ? 'Re-enroll Face' : '+ Enroll Face'}</span>
               </button>
-              <button onclick="openStudentModal(${JSON.stringify(s).replace(/"/g, '&quot;')})" class="px-2.5 py-1 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-bold text-[10px] flex items-center gap-1 transition-all">
+              <button onclick="openStudentModalById(${s.id})" class="px-2.5 py-1 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-bold text-[10px] flex items-center gap-1 transition-all">
                 <span class="material-symbols-outlined text-[13px]">edit</span>
                 <span>Edit</span>
               </button>
-              <button onclick="confirmDeleteUser(${s.id}, '${s.username}', 'Student')" class="px-2.5 py-1 rounded-xl bg-surface-container hover:bg-error-container hover:text-error text-secondary font-bold text-[10px] flex items-center gap-1 transition-all">
+              <button onclick="confirmDeleteUserById(${s.id}, 'Student')" class="px-2.5 py-1 rounded-xl bg-surface-container hover:bg-error-container hover:text-error text-secondary font-bold text-[10px] flex items-center gap-1 transition-all">
                 <span class="material-symbols-outlined text-[13px]">delete</span>
                 <span>Delete</span>
               </button>
@@ -7250,6 +7244,38 @@
           </div>
         `;
       }).join('');
+    }
+
+    function _formatAdminClassOptions() {
+      const classes = state.classes || [];
+      const subjects = state.subjects || [];
+      return classes.map(c => {
+        const codes = subjects.filter(s => Number(s.student_class) === Number(c.id)).map(s => s.code);
+        const tag = codes.length ? ` (${codes.join(', ')})` : '';
+        return `<option value="${c.id}">${_esc(c.name)}${_esc(tag)}</option>`;
+      }).join('');
+    }
+
+    function openTeacherModalById(teacherId) {
+      const t = (state.teachers || []).find(x => Number(x.id) === Number(teacherId));
+      openTeacherModal(t || null);
+    }
+
+    function openStudentModalById(studentId) {
+      const s = (state.students || []).find(x => Number(x.id) === Number(studentId));
+      openStudentModal(s || null);
+    }
+
+    function confirmDeleteUserById(userId, role) {
+      const pool = role === 'Faculty' ? (state.teachers || []) : (state.students || []);
+      const u = pool.find(x => Number(x.id) === Number(userId));
+      if (!u) return;
+      confirmDeleteUser(u.id, u.username, role);
+    }
+
+    function onTeacherSubjectSelectChange(val) {
+      const box = document.getElementById('teacher-new-subject-box');
+      if (box) box.classList.toggle('hidden', val !== '__new__');
     }
 
     function openAdminCreateModal() {
@@ -7269,11 +7295,31 @@
       const lName = document.getElementById('teacher-form-lastname');
       const uName = document.getElementById('teacher-form-username');
       const dept = document.getElementById('teacher-form-dept');
+      const subjSel = document.getElementById('teacher-form-subject');
+      const newSubjCls = document.getElementById('teacher-new-subj-class');
+      const newSubjCode = document.getElementById('teacher-new-subj-code');
+      const newSubjName = document.getElementById('teacher-new-subj-name');
       const email = document.getElementById('teacher-form-email');
       const pwd = document.getElementById('teacher-form-password');
       const pwdHint = document.getElementById('teacher-pwd-hint');
       const pwdNote = document.getElementById('teacher-pwd-note');
       const saveLabel = document.getElementById('btn-save-teacher-label');
+
+      if (newSubjCode) newSubjCode.value = '';
+      if (newSubjName) newSubjName.value = '';
+      if (newSubjCls && state.classes?.length) {
+        newSubjCls.innerHTML = _formatAdminClassOptions();
+      }
+      if (subjSel) {
+        const subjs = state.subjects || [];
+        subjSel.innerHTML = '<option value="">Keep / No Subject Assigned</option>' +
+          subjs.map(s => {
+            const owner = s.teacher_name ? `Prof. ${s.teacher_name}` : 'Unassigned';
+            return `<option value="${s.id}">${_esc(s.code)} • ${_esc(s.name)} (${owner})</option>`;
+          }).join('') +
+          '<option value="__new__">+ Create &amp; Assign New Subject</option>';
+      }
+      onTeacherSubjectSelectChange('');
 
       if (teacher) {
         if (title) title.textContent = `Edit Faculty: Prof. ${teacher.first_name} ${teacher.last_name}`;
@@ -7286,6 +7332,11 @@
           uName.classList.add('opacity-70');
         }
         if (dept) dept.value = teacher.department || 'Information Technology';
+        if (subjSel) {
+          const ownSubj = (teacher.assigned_subjects && teacher.assigned_subjects[0]) ||
+            (state.subjects || []).find(s => Number(s.teacher) === Number(teacher.id));
+          subjSel.value = ownSubj ? String(ownSubj.id) : '';
+        }
         if (email) email.value = teacher.email || '';
         if (pwd) pwd.value = '';
         if (pwdHint) pwdHint.textContent = 'Leave empty to keep unchanged';
@@ -7302,6 +7353,7 @@
           uName.classList.remove('opacity-70');
         }
         if (dept) dept.value = 'Information Technology';
+        if (subjSel) subjSel.value = '';
         if (email) email.value = '';
         if (pwd) pwd.value = '';
         if (pwdHint) pwdHint.textContent = 'Required for new faculty';
@@ -7323,11 +7375,23 @@
       const lName = document.getElementById('teacher-form-lastname')?.value.trim();
       const uName = document.getElementById('teacher-form-username')?.value.trim();
       const dept = document.getElementById('teacher-form-dept')?.value;
+      const subjVal = document.getElementById('teacher-form-subject')?.value || '';
+      const newSubjCode = document.getElementById('teacher-new-subj-code')?.value.trim();
+      const newSubjName = document.getElementById('teacher-new-subj-name')?.value.trim();
+      const newSubjClassId = document.getElementById('teacher-new-subj-class')?.value;
       const email = document.getElementById('teacher-form-email')?.value.trim();
       const password = document.getElementById('teacher-form-password')?.value.trim();
 
       if (!fName || !uName) {
         alert('First name and username are required.');
+        return;
+      }
+      if (!id && !password) {
+        alert('A faculty password is required when creating a new teacher.');
+        return;
+      }
+      if (subjVal === '__new__' && (!newSubjCode || !newSubjName)) {
+        alert('Please enter both the new Subject Code and Subject Title.');
         return;
       }
 
@@ -7349,6 +7413,13 @@
           email: email
         };
         if (password) payload.password = password;
+        if (subjVal === '__new__') {
+          payload.new_subject_code = newSubjCode;
+          payload.new_subject_name = newSubjName;
+          if (newSubjClassId) payload.subject_class_id = newSubjClassId;
+        } else if (subjVal) {
+          payload.subject_id = subjVal;
+        }
 
         if (id) {
           endpoint = `${API_BASE}/users/${id}/admin-update-user/`;
@@ -7566,6 +7637,7 @@
       const lName = document.getElementById('student-form-lastname');
       const uName = document.getElementById('student-form-username');
       const roll = document.getElementById('student-form-roll');
+      const email = document.getElementById('student-form-email');
       const dept = document.getElementById('student-form-dept');
       const cls = document.getElementById('student-form-class');
       const saveLabel = document.getElementById('btn-save-student-label');
@@ -7573,7 +7645,7 @@
       updateStudentFormPhotosPreview();
 
       if (cls && state.classes && state.classes.length > 0) {
-        cls.innerHTML = state.classes.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+        cls.innerHTML = _formatAdminClassOptions();
       }
 
       if (student) {
@@ -7587,8 +7659,12 @@
           uName.classList.add('opacity-70');
         }
         if (roll) roll.value = student.roll_number || '';
+        if (email) email.value = student.email || '';
         if (dept) dept.value = student.department || 'Information Technology';
-        if (cls) cls.value = student.student_class_id || (student.student_class?.id) || 1;
+        if (cls) {
+          const resolvedClsId = student.student_class_id || (typeof student.student_class === 'object' ? student.student_class?.id : student.student_class) || 1;
+          cls.value = String(resolvedClsId);
+        }
         if (saveLabel) saveLabel.textContent = 'Update Student & Photos';
       } else {
         if (title) title.textContent = 'Add New Student';
@@ -7601,8 +7677,9 @@
           uName.classList.remove('opacity-70');
         }
         if (roll) roll.value = '';
+        if (email) email.value = '';
         if (dept) dept.value = 'Information Technology';
-        if (cls) cls.value = 1;
+        if (cls) cls.value = cls.options[0]?.value || '1';
         if (saveLabel) saveLabel.textContent = 'Save & Enroll Face';
       }
 
@@ -7688,6 +7765,7 @@
       const lName = document.getElementById('student-form-lastname')?.value.trim();
       const uName = document.getElementById('student-form-username')?.value.trim();
       const roll = document.getElementById('student-form-roll')?.value.trim();
+      const email = document.getElementById('student-form-email')?.value.trim();
       const dept = document.getElementById('student-form-dept')?.value;
       const clsId = document.getElementById('student-form-class')?.value;
 
@@ -7708,52 +7786,49 @@
 
       if (saveBtn) saveBtn.disabled = true;
       if (saveLabel) {
-        saveLabel.innerHTML = stagedStudentPhotos.length > 0 
+        saveLabel.innerHTML = stagedStudentPhotos.length > 0
           ? '<span class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span> Extracting 512-D Biometrics in Browser...'
           : 'Saving Student...';
       }
 
-      const formData = new FormData();
-      formData.append('role', 'STUDENT');
-      formData.append('first_name', fName);
-      formData.append('last_name', lName);
-      formData.append('username', uName);
-      formData.append('roll_number', roll);
-      formData.append('department', dept);
-      if (clsId) formData.append('student_class_id', clsId);
-      formData.append('photo_source', studentPhotoMode);
-
-      if (stagedStudentPhotos.length > 0) {
-        const extracted = [];
-        for (let idx = 0; idx < stagedStudentPhotos.length; idx++) {
-          const p = stagedStudentPhotos[idx];
-          const faces = await VeriFaceInsightFace.analyzeSource(p, { strictQuality: true });
-          if (!faces.length) {
-            alert(`Photo "${p.name || idx + 1}" had no clear, well-lit face. Please upload clear single-person photos.`);
-            if (saveBtn) saveBtn.disabled = false;
-            if (saveLabel) saveLabel.textContent = origText;
-            return;
-          }
-          if (faces.length > 1) {
-            alert(`Photo "${p.name || idx + 1}" contains multiple faces. Please use a single-person photo for enrollment.`);
-            if (saveBtn) saveBtn.disabled = false;
-            if (saveLabel) saveLabel.textContent = origText;
-            return;
-          }
-          extracted.push({
-            ...faces[0],
-            image_sha256: await VeriFaceInsightFace.sha256File(p),
-            source_path: p.name || `student_${idx}.jpg`,
-          });
-        }
-        formData.append('embeddings', JSON.stringify(extracted));
-      }
-
-      stagedStudentPhotos.forEach(p => {
-        formData.append('photos', p);
-      });
-
       try {
+        const formData = new FormData();
+        formData.append('role', 'STUDENT');
+        formData.append('first_name', fName);
+        formData.append('last_name', lName);
+        formData.append('username', uName);
+        formData.append('roll_number', roll);
+        if (email !== undefined) formData.append('email', email);
+        formData.append('department', dept);
+        if (clsId) formData.append('student_class_id', clsId);
+        formData.append('photo_source', studentPhotoMode);
+
+        if (stagedStudentPhotos.length > 0) {
+          const extracted = [];
+          for (let idx = 0; idx < stagedStudentPhotos.length; idx++) {
+            const p = stagedStudentPhotos[idx];
+            const faces = await VeriFaceInsightFace.analyzeSource(p, { strictQuality: true });
+            if (!faces.length) {
+              alert(`Photo "${p.name || idx + 1}" had no clear, well-lit face. Please upload clear single-person photos.`);
+              return;
+            }
+            if (faces.length > 1) {
+              alert(`Photo "${p.name || idx + 1}" contains multiple faces. Please use a single-person photo for enrollment.`);
+              return;
+            }
+            extracted.push({
+              ...faces[0],
+              image_sha256: await VeriFaceInsightFace.sha256File(p),
+              source_path: p.name || `student_${idx}.jpg`,
+            });
+          }
+          formData.append('embeddings', JSON.stringify(extracted));
+        }
+
+        stagedStudentPhotos.forEach(p => {
+          formData.append('photos', p);
+        });
+
         let endpoint = `${API_BASE}/users/admin-create-user/`;
         if (id) {
           endpoint = `${API_BASE}/users/${id}/admin-update-user/`;
@@ -7795,16 +7870,8 @@
     }
 
     function enrollFaceModal(studentId, studentName) {
-      const student = (state.students || []).find(s => s.id === studentId || s.username === studentName);
-      if (student) {
-        openStudentModal(student);
-        setTimeout(() => {
-          const fileInp = document.getElementById('student-form-file-input');
-          if (fileInp) fileInp.click();
-        }, 300);
-      } else {
-        openStudentModal();
-      }
+      const student = (state.students || []).find(s => Number(s.id) === Number(studentId) || (studentName && s.username === studentName));
+      openStudentModal(student || null);
     }
 
     async function linkFaceToStudent(studentId, embedding, studentName) {
@@ -7946,7 +8013,7 @@
     }
 
     async function initApp() {
-      const APP_BUILD_TAG = '1.4.0+22';
+      const APP_BUILD_TAG = '1.4.1+23';
       try {
         if (localStorage.getItem('veriface_client_build') !== APP_BUILD_TAG) {
           localStorage.removeItem('veriface_students');

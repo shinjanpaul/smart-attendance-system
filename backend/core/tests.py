@@ -979,6 +979,55 @@ class AttendanceAPITestCase(TestCase):
         }, format='json')
         self.assertEqual(r_forbid.status_code, status.HTTP_403_FORBIDDEN)
 
+    def test_29_admin_crud_subject_binding_and_safety(self):
+        """
+        Verifies Admin CRUD safety & teacher subject assignment:
+        - admin-update-user updates ONLY target pk and rejects duplicate roll_number cleanly (400).
+        - admin-create-user & admin-update-user bind existing or newly created Subject to TEACHER.
+        - UserSerializer exposes assigned_subjects for teachers cleanly.
+        """
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+
+        # 1. Updating student2 with student1's roll_number must fail cleanly (400) and NOT hijack student1
+        r_dup = self.client.post(f'/api/users/{self.student2.id}/admin-update-user/', {
+            'roll_number': 'ROLL01',
+            'first_name': 'ShouldNotOverwrite',
+        }, format='json')
+        self.assertEqual(r_dup.status_code, status.HTTP_400_BAD_REQUEST)
+        self.student1.refresh_from_db()
+        self.assertEqual(self.student1.first_name, '')
+
+        # 2. Student creation requires roll_number cleanly (400)
+        r_no_roll = self.client.post('/api/users/admin-create-user/', {
+            'role': 'STUDENT',
+            'username': 'missing_roll_stu',
+            'first_name': 'Test',
+        }, format='json')
+        self.assertEqual(r_no_roll.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 3. Admin creates a new TEACHER with a brand-new Subject + class binding
+        r_new_t = self.client.post('/api/users/admin-create-user/', {
+            'role': 'TEACHER',
+            'username': 'prof_brand_new',
+            'first_name': 'Neha',
+            'last_name': 'Sen',
+            'department': 'Computer Science',
+            'password': 'StrongFacultyPassword!9',
+            'new_subject_code': 'CS999',
+            'new_subject_name': 'Distributed Ledgers',
+            'subject_class_id': self.class_csea.id,
+        }, format='json')
+        self.assertEqual(r_new_t.status_code, status.HTTP_201_CREATED)
+        assigned = r_new_t.data['user']['assigned_subjects']
+        self.assertEqual(len(assigned), 1)
+        self.assertEqual(assigned[0]['code'], 'CS999')
+        self.assertEqual(assigned[0]['student_class'], self.class_csea.id)
+
+        # 4. Deleting created teacher works cleanly
+        new_t_id = r_new_t.data['user']['id']
+        r_del = self.client.delete(f'/api/users/{new_t_id}/')
+        self.assertEqual(r_del.status_code, status.HTTP_200_OK)
+
 
 from channels.testing import WebsocketCommunicator
 from core.consumers import AttendanceConsumer

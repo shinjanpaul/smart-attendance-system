@@ -52,13 +52,15 @@ class UserSerializer(serializers.ModelSerializer):
     student_class_name = serializers.ReadOnlyField(source='student_class.name')
     has_registered_face = serializers.SerializerMethodField()
     attendance_stats = serializers.SerializerMethodField()
+    assigned_subjects = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomUser
         fields = [
-            'id', 'username', 'email', 'first_name', 'last_name', 'role', 
-            'department', 'roll_number', 'student_class', 'student_class_name', 
-            'has_registered_face', 'face_embedding', 'profile_picture', 'attendance_stats', 'password'
+            'id', 'username', 'email', 'first_name', 'last_name', 'role',
+            'department', 'roll_number', 'student_class', 'student_class_name',
+            'assigned_subjects', 'has_registered_face', 'face_embedding',
+            'profile_picture', 'attendance_stats', 'password'
         ]
         extra_kwargs = {
             'password': {'write_only': True, 'required': False},
@@ -82,6 +84,20 @@ class UserSerializer(serializers.ModelSerializer):
             user.set_password(password)
             user.save()
         return user
+
+    def get_assigned_subjects(self, obj):
+        if getattr(obj, 'role', '') != 'TEACHER':
+            return []
+        return [
+            {
+                'id': s.id,
+                'code': s.code,
+                'name': s.name,
+                'student_class': s.student_class_id,
+                'student_class_name': s.student_class.name if s.student_class else None,
+            }
+            for s in obj.subjects_taught.select_related('student_class').all().order_by('code', 'id')
+        ]
 
     def get_has_registered_face(self, obj):
         from .ai_engine import _parse_embedding_bank

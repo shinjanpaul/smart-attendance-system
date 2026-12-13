@@ -384,9 +384,64 @@ class UserViewSet(viewsets.ModelViewSet):
         user.face_embedding = [t['embedding'] for t in selected]
         return None
 
+    @staticmethod
+    def _assign_teacher_subject(user, request):
+        """
+        Optionally binds an existing or newly created Subject to a TEACHER user
+        from admin-create-user / admin-update-user payloads. Returns error Response or None.
+        """
+        if getattr(user, 'role', '') != 'TEACHER':
+            return None
+
+        raw_subj_id = request.data.get('subject_id')
+        new_code = (request.data.get('new_subject_code') or '').strip().upper()
+        new_name = (request.data.get('new_subject_name') or '').strip()
+        raw_cls_id = request.data.get('subject_class_id') or request.data.get('student_class_id')
+
+        if new_code and new_name:
+            target_cls = None
+            if raw_cls_id and str(raw_cls_id).lower() not in ('undefined', 'null', '', 'none'):
+                try:
+                    target_cls = StudentClass.objects.filter(id=int(raw_cls_id)).first()
+                except (ValueError, TypeError):
+                    target_cls = None
+            if not target_cls:
+                target_cls = StudentClass.objects.filter(department__icontains=user.department or '').first() or StudentClass.objects.first()
+            if not target_cls:
+                return Response({'error': 'A valid cohort/class is required to create a subject.'}, status=status.HTTP_400_BAD_REQUEST)
+            subj = Subject.objects.filter(code__iexact=new_code).first()
+            if subj:
+                subj.name = new_name
+                subj.student_class = target_cls
+                subj.teacher = user
+                subj.save()
+            else:
+                Subject.objects.create(code=new_code, name=new_name, student_class=target_cls, teacher=user)
+            return None
+
+        if raw_subj_id is not None:
+            raw_str = str(raw_subj_id).strip().lower()
+            if raw_str in ('none', 'unassign'):
+                Subject.objects.filter(teacher=user).update(teacher=None)
+                return None
+            if raw_str not in ('', 'undefined', 'null'):
+                try:
+                    sid = int(raw_subj_id)
+                except (ValueError, TypeError):
+                    return Response({'error': 'Invalid subject_id specified.'}, status=status.HTTP_400_BAD_REQUEST)
+                subj = Subject.objects.filter(id=sid).first()
+                if not subj:
+                    return Response({'error': f'Subject id {sid} not found.'}, status=status.HTTP_400_BAD_REQUEST)
+                subj.teacher = user
+                subj.save()
+        return None
+
     @action(detail=False, methods=['post'], url_path='admin-create-user')
     def admin_create_user(self, request):
         role = request.data.get('role', 'STUDENT').upper()
+        if role not in ('ADMIN', 'TEACHER', 'STUDENT'):
+            return Response({'error': "Invalid role. Must be 'ADMIN', 'TEACHER', or 'STUDENT'."}, status=status.HTTP_400_BAD_REQUEST)
+
         username = request.data.get('username', '').strip()
         first_name = request.data.get('first_name', '').strip()
         last_name = request.data.get('last_name', '').strip()
@@ -404,6 +459,9 @@ class UserViewSet(viewsets.ModelViewSet):
         if CustomUser.objects.filter(username__iexact=username).exists():
             return Response({'error': f"User with username '{username}' already exists."}, status=status.HTTP_400_BAD_REQUEST)
 
+        if role == 'STUDENT' and not roll_number:
+            return Response({'error': 'Roll number is required for student accounts.'}, status=status.HTTP_400_BAD_REQUEST)
+
         if roll_number and CustomUser.objects.filter(roll_number__iexact=roll_number).exists():
             return Response({'error': f"Student with roll number '{roll_number}' already exists."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -414,7 +472,7 @@ class UserViewSet(viewsets.ModelViewSet):
             email=email,
             role=role,
             department=department,
-            roll_number=roll_number
+            roll_number=roll_number if role == 'STUDENT' else None,
         )
 
         if role in ('TEACHER', 'ADMIN') and not password:
@@ -427,26 +485,39 @@ class UserViewSet(viewsets.ModelViewSet):
             user.is_staff = True
             user.is_superuser = True
             user.set_password(password)
-        else: # STUDENT
+        else:  # STUDENT
             user.set_unusable_password()
-            if student_class_id:
+            if student_class_id and str(student_class_id).lower() not in ('undefined', 'null', '', 'none'):
                 try:
-                    user.student_class_id = int(student_class_id)
+                    cls_obj = StudentClass.objects.filter(id=int(student_class_id)).first()
                 except (ValueError, TypeError):
-                    pass
+                    cls_obj = None
+                if not cls_obj:
+                    return Response({'error': 'Selected cohort/class does not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+                user.student_class = cls_obj
             if not user.student_class:
-                default_class = StudentClass.objects.filter(name__icontains='B.Tech IT').first()
+                default_class = StudentClass.objects.filter(name__icontains='B.Tech IT').first() or StudentClass.objects.first()
                 user.student_class = default_class
 
-        client_faces = _extract_client_face_items(request)
-        if client_faces:
-            photo_err = self._apply_student_face_embeddings(user, client_faces, photos=photos, photo_source=photo_source)
-        else:
-            photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
-        if photo_err is not None:
-            return photo_err
+        if role == 'STUDENT':
+            client_faces = _extract_client_face_items(request)
+            if client_faces:
+                photo_err = self._apply_student_face_embeddings(user, client_faces, photos=photos, photo_source=photo_source)
+            else:
+                photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
+            if photo_err is not None:
+                return photo_err
+        elif photos:
+            pic = photos[-1]
+            if hasattr(pic, 'seek'):
+                pic.seek(0)
+            user.profile_picture = pic
 
         user.save()
+        subj_err = self._assign_teacher_subject(user, request)
+        if subj_err is not None:
+            return subj_err
+
         self._sync_user_to_local_registry(user, getattr(user, '_pending_registry_templates', None))
         try:
             from .supabase_sync import push_user_to_supabase
@@ -462,19 +533,21 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post', 'patch'], url_path='admin-update-user')
     def admin_update_user(self, request, pk=None):
         user = None
-        username = request.data.get('username', '').strip()
-        roll_number = request.data.get('roll_number', '').strip()
+        if pk is not None:
+            user = self.get_object()
+        else:
+            username = request.data.get('username', '').strip()
+            roll_number = request.data.get('roll_number', '').strip()
+            if username:
+                user = CustomUser.objects.filter(username__iexact=username).first()
+            if not user and roll_number:
+                user = CustomUser.objects.filter(roll_number__iexact=roll_number).first()
+        if not user:
+            return Response({'error': 'Target user not found.'}, status=status.HTTP_404_NOT_FOUND)
+
         photos = request.FILES.getlist('photos') or request.FILES.getlist('photo')
         photo_source = request.data.get('photo_source', 'upload')
 
-        if username:
-            user = CustomUser.objects.filter(username__iexact=username).first()
-        if not user and roll_number:
-            user = CustomUser.objects.filter(roll_number__iexact=roll_number).first()
-        if not user:
-            user = self.get_object()
-
-        role = request.data.get('role', '').upper()
         first_name = request.data.get('first_name')
         last_name = request.data.get('last_name')
         email = request.data.get('email')
@@ -492,25 +565,43 @@ class UserViewSet(viewsets.ModelViewSet):
         if department is not None:
             user.department = department.strip()
         if roll_number is not None and user.role == 'STUDENT':
-            user.roll_number = roll_number.strip() or None
-        if student_class_id is not None and user.role == 'STUDENT':
+            clean_roll = roll_number.strip() or None
+            if not clean_roll:
+                return Response({'error': 'Roll number cannot be empty for a student.'}, status=status.HTTP_400_BAD_REQUEST)
+            if CustomUser.objects.filter(roll_number__iexact=clean_roll).exclude(id=user.id).exists():
+                return Response({'error': f"Student with roll number '{clean_roll}' already exists."}, status=status.HTTP_400_BAD_REQUEST)
+            user.roll_number = clean_roll
+        if student_class_id is not None and user.role == 'STUDENT' and str(student_class_id).lower() not in ('undefined', 'null', '', 'none'):
             try:
-                user.student_class_id = int(student_class_id)
+                cls_obj = StudentClass.objects.filter(id=int(student_class_id)).first()
             except (ValueError, TypeError):
-                pass
+                cls_obj = None
+            if not cls_obj:
+                return Response({'error': 'Selected cohort/class does not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+            user.student_class = cls_obj
 
-        if password and str(password).strip():
+        if password and str(password).strip() and user.role in ('TEACHER', 'ADMIN'):
             user.set_password(str(password).strip())
 
-        client_faces = _extract_client_face_items(request)
-        if client_faces:
-            photo_err = self._apply_student_face_embeddings(user, client_faces, photos=photos, photo_source=photo_source)
-        else:
-            photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
-        if photo_err is not None:
-            return photo_err
+        if user.role == 'STUDENT':
+            client_faces = _extract_client_face_items(request)
+            if client_faces:
+                photo_err = self._apply_student_face_embeddings(user, client_faces, photos=photos, photo_source=photo_source)
+            else:
+                photo_err = self._apply_student_face_photos(user, photos, photo_source=photo_source)
+            if photo_err is not None:
+                return photo_err
+        elif photos:
+            pic = photos[-1]
+            if hasattr(pic, 'seek'):
+                pic.seek(0)
+            user.profile_picture = pic
 
         user.save()
+        subj_err = self._assign_teacher_subject(user, request)
+        if subj_err is not None:
+            return subj_err
+
         self._sync_user_to_local_registry(user, getattr(user, '_pending_registry_templates', None))
         try:
             from .supabase_sync import push_user_to_supabase
